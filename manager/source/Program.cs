@@ -28,15 +28,23 @@ namespace SVMetalManager
                 return RunGuestHubSelfTest();
             }
 
-            // Single-instance guard (skip in smoke-test)
+            // Per-installation single-instance guard (skip in smoke-test; isolated installs do not collide)
             Mutex singleMutex = null;
             if (!smokeTest)
             {
+                string installKey = "default";
+                try
+                {
+                    string exeDir = (AppDomain.CurrentDomain.BaseDirectory ?? "").TrimEnd('\\', '/').ToLowerInvariant();
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                        installKey = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(exeDir))).Replace("-", "").Substring(0, 12);
+                }
+                catch { }
                 bool createdNew;
-                singleMutex = new Mutex(true, "Local\\SVMetalManager_v020_SingleInstance", out createdNew);
+                singleMutex = new Mutex(true, $"Local\\SVMetalManager_{installKey}_SingleInstance", out createdNew);
                 if (!createdNew)
                 {
-                    MessageBox.Show("SVMetal Manager 已在运行中（可检查系统托盘图标）。", "SVMetal Manager", MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageBox.Show("SVMetal Manager（当前安装目录）已在运行中（可检查系统托盘图标）。", "SVMetal Manager", MessageBoxButton.OK, MessageBoxImage.Information);
                     return 0;
                 }
             }
@@ -222,9 +230,9 @@ namespace SVMetalManager
                             throw new Exception("DiskManagerService failed to block baseline path!");
                         if (!DiskManagerService.IsProtectedReadOnlyPath(@"X:\SVMetal\archives\KnownGood\macOS.qcow2"))
                             throw new Exception("DiskManagerService failed to block archive path!");
-                        string scrubbedOsk = ManagerLogger.Scrub("-device isa-applesmc,osk=synthetic-secret-64-bytes-test");
-                        if (scrubbedOsk.Contains("synthetic-secret"))
-                            throw new Exception("ManagerLogger failed to scrub Apple SMC OSK!");
+                        string scrubbedOsk = ManagerLogger.Scrub("-device isa-applesmc,osk=synthetic secret phrase (c)Test Vendor -qmp tcp:127.0.0.1:9999");
+                        if (scrubbedOsk.Contains("synthetic") || scrubbedOsk.Contains("Vendor") || !scrubbedOsk.Contains("-qmp"))
+                            throw new Exception("ManagerLogger failed to scrub multi-word Apple SMC OSK: " + scrubbedOsk);
                         int myPid = System.Diagnostics.Process.GetCurrentProcess().Id;
                         long myFt = VmIdentityService.GetProcessStartFileTimeUtc(myPid);
                         if (myFt <= 0 || !VmIdentityService.IsProcessAliveWithStartTime(myPid, myFt))

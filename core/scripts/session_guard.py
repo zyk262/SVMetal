@@ -108,7 +108,8 @@ def is_process_identity_alive(pid: int, expected_start_filetime: Optional[int] =
         k32.CloseHandle(h)
 
 
-_OSK_RE = re.compile(r'(osk=)([^,\s"]+)', re.IGNORECASE)
+# Match full OSK values including spaces & parentheses (e.g. "isa-applesmc,osk=word1 word2 (c)...") up to comma, quote, flag, or EOL
+_OSK_RE = re.compile(r'(osk=)([^,"\r\n]+?)(?=(?:,|"|\s+-[a-z]|$))', re.IGNORECASE)
 _BEARER_RE = re.compile(r'(Bearer\s+)[A-Za-z0-9_\-\.=]{8,}', re.IGNORECASE)
 _SECRET_KEY_RE = re.compile(r'(?:_TOKEN|_OSK|_SECRET|_KEY|_PASSWORD)$', re.IGNORECASE)
 

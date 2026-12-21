@@ -35,7 +35,7 @@ try {
   foreach ($f in (@($files) + $evidence)) {
     $raw = Get-Content -Raw -Encoding UTF8 -LiteralPath $f.FullName -ErrorAction SilentlyContinue
     if ($null -eq $raw) { continue }
-    $scrubbed = $raw -replace '(?i)(osk=)[^,\s"]+', '$1<REDACTED>' `
+    $scrubbed = $raw -replace '(?i)(osk=)[^,"\r\n]+?(?=(?:,|"|\s+-[a-z]|$))', '$1<REDACTED>' `
                      -replace '(?i)(Bearer\s+)[A-Za-z0-9_\-\.=]{8,}', '$1<REDACTED>' `
                      -replace '(?i)(X-SVMetal-Token[:=]\s*)\S+', '$1<REDACTED>'
     [System.IO.File]::WriteAllText((Join-Path $stage $f.Name), $scrubbed, [System.Text.UTF8Encoding]::new($false))

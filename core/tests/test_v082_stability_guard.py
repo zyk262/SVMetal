@@ -387,21 +387,24 @@ def test_9_pid_reuse_protection() -> dict:
 
 
 def test_10_secret_redaction_cmd_and_env() -> dict:
-    """Verify Apple SMC OSK and Bearer tokens are scrubbed before cmd.json or env.txt are persisted."""
-    fake_osk = 'synthetic-osk-string-must-never-leak-to-disk-64bytes-padding-123'
+    """Verify multi-word Apple SMC OSK (with spaces/parentheses) and Bearer tokens are completely scrubbed."""
+    fake_osk = 'synthetic osk phrase with spaces (c)Test Vendor Inc 64bytes!'
     raw_cmd = [
         'qemu-system-x86_64.exe',
         '-device', f'isa-applesmc,osk={fake_osk}',
+        '-device', f'isa-applesmc,osk={fake_osk},id=smc0',
         '-qmp', 'tcp:127.0.0.1:54321',
     ]
     scrubbed = session_guard.redact_cmd(raw_cmd)
     joined = ' '.join(scrubbed)
-    assert fake_osk not in joined, joined
+    for leaked in ('synthetic', 'phrase', 'Vendor', '64bytes'):
+        assert leaked not in joined, joined
     assert 'isa-applesmc,osk=<REDACTED>' in joined, joined
+    assert 'isa-applesmc,osk=<REDACTED>,id=smc0' in joined, joined
     assert session_guard.redact_env_line('REIMS_VGPU_WINDOW_HOST_DROP_TOKEN', 'secret123') == 'REIMS_VGPU_WINDOW_HOST_DROP_TOKEN=<REDACTED>'
     assert session_guard.redact_env_line('SVMETAL_APPLE_OSK', fake_osk) == 'SVMETAL_APPLE_OSK=<REDACTED>'
     assert session_guard.redact_env_line('SV080_REFRESH_HZ', '120') == 'SV080_REFRESH_HZ=120'
-    return {'passed': True, 'osk_redacted_in_cmd': True, 'token_and_osk_redacted_in_env': True}
+    return {'passed': True, 'multiword_osk_redacted_in_cmd': True, 'token_and_osk_redacted_in_env': True}
 
 
 def test_11_validation_marker_fingerprint_invalidation() -> dict:

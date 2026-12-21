@@ -17,9 +17,9 @@ namespace SVMetalManager.Services
         private readonly List<LogEntry> _ring = new List<LogEntry>();
         private const int MaxRingEntries = 1000;
 
-        // Scrub sensitive Bearer tokens, Apple SMC OSK, and GuestHub tokens before writing any log
+        // Scrub sensitive Bearer tokens, Apple SMC OSK (including multi-word OSK with spaces/parentheses), and GuestHub tokens
         private static readonly Regex RedactRegex = new Regex(
-            @"(Bearer\s+[A-Za-z0-9_\-\.=]{8,}|HOST_DROP_TOKEN=[^\s]+|TRANSFER_TOKEN=[^\s]+|X-SVMetal-Token[:=]\s*[^\s]+|osk=[^,\s""]+)",
+            @"(Bearer\s+[A-Za-z0-9_\-\.=]{8,}|HOST_DROP_TOKEN=[^\s]+|TRANSFER_TOKEN=[^\s]+|X-SVMetal-Token[:=]\s*[^\s]+|osk=[^,""\r\n]+?(?=(?:,|""|\s+-[a-z]|$)))",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public event Action<LogEntry> EntryAdded;
