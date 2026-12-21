@@ -2,15 +2,18 @@
 
 **面向 Windows 11 的 GPU 加速 macOS 虚拟化系统与原生图形化管理器（QEMU + WHPX + Reims vGPU + Metal2Vulkan + NVIDIA Vulkan）**
 
+[![CI](https://github.com/zyk262/SVMetal/actions/workflows/ci.yml/badge.svg)](https://github.com/zyk262/SVMetal/actions/workflows/ci.yml)
 [![Release Stage](https://img.shields.io/badge/Status-Alpha%20%2F%20Pre--Release-yellow)](docs/VERIFICATION-EVIDENCE.md)
-[![Core Version](https://img.shields.io/badge/SVMetal_Core-v0.8.2-blue)](core/UPSTREAM-VERSIONS.json)
+[![Core Version](https://img.shields.io/badge/SVMetal_Core-v0.8.2--alpha.2-blue)](core/UPSTREAM-VERSIONS.json)
 [![Manager Version](https://img.shields.io/badge/SVMetal_Manager-v0.2.4-brightgreen)](manager/README.md)
 [![Manager License](https://img.shields.io/badge/Manager_License-MIT-green)](manager/LICENSE)
 [![Patches License](https://img.shields.io/badge/Core_Patches-GPL--2.0--or--later%20OR%20LGPL--3.0--or--later-orange)](core/patches/LICENSE)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [安装与构建](docs/INSTALL-AND-BUILD.md) | [兼容性矩阵](docs/COMPATIBILITY.md) | [常见问题与排障](docs/FAQ-AND-TROUBLESHOOTING.md)
 
-> **法律与许可声明：** SVMetal **绝不提供、托管、打包或分发**任何 macOS 安装镜像、虚拟磁盘、OpenCore/OVMF 固件二进制或 Apple SMC 专有密钥（OSK）。用户须自行确保对 macOS 的获取、安装与使用完全符合 Apple 软件许可协议及所在司法辖区的适用法律。详见 [LEGAL-MACOS.md](LEGAL-MACOS.md)。
+> **Alpha 定位与法律声明：**
+> - **非开箱即用整包**：当前 Alpha 版本仅提供 SVMetal Manager、Core 编排脚本、上游最小源码补丁与客体工具 ISO；用户需自行构建或准备上游 `qemu-reims-vgpu`、OVMF/OpenCore 固件与合法的 macOS 系统安装。
+> - **不分发 Apple 专有资产**：SVMetal **绝不提供、托管、打包或分发**任何 macOS 安装镜像、虚拟磁盘、OpenCore/OVMF 固件二进制或 Apple SMC 密钥（OSK）。详见 [LEGAL-MACOS.md](LEGAL-MACOS.md)。
 
 ---
 
@@ -73,21 +76,21 @@
 
 ---
 
-## 3. 诚实测试与验收状态（严格区分层级）
+## 3. 诚实测试与验收状态（严格区分 CI、模拟、公开版 Alpha.2 实机与内部研发历史参考）
 
-本项目严格区分**宿主机模拟测试**、**真实 macOS 交互验收**、**峰值性能实测**与**长期稳定性验收**，不虚报未验证能力：
+本项目严格区分**云端 CI 自动化检查**、**宿主机模拟测试**、**公开源码独立重编版（`v0.8.2-alpha.2`）真实 macOS 验收**与**早期内部研发版历史参考数据**，**绝不将内部研发版的 2 小时稳定性成绩归属于 `v0.8.2-alpha.2`**，亦不虚报未验证能力：
 
-| 功能模块 | 宿主机 / 模拟测试 | 真实 macOS 实机验收 | 说明 |
-|---|---|---|---|
-| **高分辨率与窗口缩放**（`720p`/`1080p`/`2560×1600`、窗口/全屏、鼠标坐标、175% DPI） | 通过 | **已通过**（RTX 5060 Ti） | `2560×1600 @ 120Hz` 峰值实测客体新帧 **`120.7 FPS`** / 宿主去重 **`120.6 FPS`**（`MAILBOX`）；实际帧率取决于客体绘制负载与 PCIe/雷电带宽。 |
-| **音频输出**（VirtIO Sound + DirectSound `>= 120ms` 缓冲） | 通过 | **已通过** | 系统提示音、YouTube 音频、48 kHz 立体声与音画同步正常（2+ 小时 `dsound_errors = 0`）；默认关闭音频输入以避免触发 Windows 蓝牙 HFP 降级。 |
-| **网络与可选宿主本地代理**（QEMU SLIRP NAT + `virtio-net-pci`） | 通过 | **已通过** | 自动 DHCP/DNS、HTTPS、App Store 正常；不修改 Windows 防火墙或宿主代理设置。 |
-| **双向文本剪贴板 (`SVClip`) 与文件/文件夹拖拽 (`SVTransfer`)** | 通过 | **已通过**（v0.7.9.1+） | 支持中英文/Emoji/多行文本；拖拽支持单文件、多文件、整文件夹与 SHA-256 校验（v0.8.1 已修复端口独占与孤儿进程回归）。 |
-| **统一客体增强代理（Finder 一键安装）与真实客体遥测** | 通过 | **已通过** | 支持 `Install SVMetal Agent.app` 图形化安装、实时采集客体 CPU/内存与正常关机。 |
-| **Core v0.8.2 长期稳定性与安全监控修复** | **8/8 通过** | **原有实机版本通过（连续 2.14+ 小时）** | 原有实机 `v0.8.2` 版本（`2560×1600 @ 120Hz`，RTX 5060 Ti）已连续运行 **2 小时 08 分（`7,700 s`）**：7,221 次 NVML 采样，最高 `52°C`（均值 `35.8°C`）、最高功耗 `37.49 W`、最高显存 `2,371 MiB`、`PCIe Replay = 0`、`0` 掉卡、`0` 新增 `WATCHDOG`、`dsound_errors = 0`，平稳度过 29 次 `5.0–5.2s` 瞬时心跳延迟无误锁。*注：重新整理至干净上游的公开补丁版本（`0001`–`0003`）已完成全新 Cargo 编译、Rust 单元测试与 44/44 PE C-ABI 导出核验，但尚未单独替换进真实 macOS 执行实机开机验证（ABI 导出一致不等同于完整运行行为一致）。* |
-| **CoreMIDI / 专业低延迟音频 / Logic Pro 兼容性** | 仅宿主音频/MIDI 协议测试 | **尚未实机验收** | **当前为 Alpha / Pre-Release，不宣称 Logic Pro 已兼容或满足专业低延迟制作**，该专项将在后续版本开展。 |
+| 功能模块 | GitHub Actions CI | 宿主机 / 模拟 | 公开版 `v0.8.2-alpha.2` 独立重编实机验收 | 说明 |
+|---|---|---|---|---|
+| **独立源码构建、补丁栈 (`0001`–`0003`)、隐私与 BOM 扫描** | **4/4 全绿** | **通过** | **已通过** | 从公开 PR #1 源码零复用独立编译 `reims_vgpu_c.dll`、`SVMetalManager.exe` 与 `svmetal-tools-v082.iso`，成功开机进入真实 macOS 桌面。 |
+| **高分辨率与显示交互**（`2560×1600 @ 120Hz`、窗口/全屏/缩放、Manager 监控） | 补丁与构建检查 | **通过** | **已通过**（RTX 5060 Ti） | 公开版实机会话实测 `2560×1600 @ 120Hz`、`MAILBOX` 峰值 **`120.2 FPS`**（客体新帧 / 宿主去重）、呈现 `11,400+` 帧、`72,757` 次 Metal-to-Vulkan 完成回调（`p99 0.057 ms`）。*注：客体“系统信息”界面的 **Metal 3** 标识人工核对本轮尚未确认，继续标为**未验证**。* |
+| **音频输出**（VirtIO Sound + DirectSound `>= 120 ms` 缓冲） | 语法与参数检查 | **通过** | **已通过** | 公开版实机验证 48 kHz 立体声输出正常（`35,664 B` 缓冲、`51` 次提交、`dsound_gaps = 0`、`dsound_errors = 0`）；音频输入默认关闭以防蓝牙 HFP 降级。 |
+| **网络、代理、双向剪贴板 (`SVClip`) 与文件/文件夹拖拽 (`SVTransfer`)** | **通过**（`test_svtransfer_e2e.py --ci` + Tools ISO） | **通过** | **已通过** | 公开版实机验证 NAT 与代理正常、双向剪贴板正常（日志确认 `win->mac` 与 `mac->win` 且无正文泄露）、单文件/多文件及文件夹拖拽正常。 |
+| **Core 稳定性守卫、锁屏/息屏存活与正常关机** | **12/12 通过** | **12/12 通过**（含 Python 3.10+） | **短时已通过（4 分 52 秒）；长时未验证** | 公开版实机会话运行 `291.86 s`：锁屏/息屏后运行正常、正常关机（`exit=0`, `guest-shutdown`）、NVML 297 次采样（`28–38°C`，最高功耗 `36.05 W`，最高显存 `1,816 MiB`，`PCIe Replay = 0`，`0` 掉卡，`0` 新增 WATCHDOG，`0` 误锁）。**30/60/120 分钟连续稳定、长期零掉卡与关机后再次启动在公开版上尚未验证**（内部研发 `v0.8.2` 曾连续运行 2 小时 08 分，仅作历史参考，不计入 Alpha.2 成绩）。 |
+| **统一客体增强代理连接与 OTA 更新** | **通过**（`--hub-self-test`） | **通过** | **尚未在 Alpha.2 验证** | Manager 已正常拉起 `127.0.0.1:18095` 客体中心，但本轮未在公开版真机中验证代理配对与更新流程。 |
+| **CoreMIDI / 专业低延迟音频 / Logic Pro 兼容性** | 未测试 | 仅宿主协议测试 | **尚未实机验收** | **当前为 Alpha / Pre-Release，不宣称 Logic Pro 已兼容或满足专业低延迟制作**，将作为下一阶段 Core `v0.9.0` + Manager `v0.3.0` 专项推进。 |
 
-详见 [docs/VERIFICATION-EVIDENCE.md](docs/VERIFICATION-EVIDENCE.md) 与 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
+详见 [docs/VERIFICATION-EVIDENCE.md](docs/VERIFICATION-EVIDENCE.md)、[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) 与 [docs/RELEASE-NOTES-v0.8.2-alpha.2.md](docs/RELEASE-NOTES-v0.8.2-alpha.2.md)。
 
 ---
 
@@ -95,7 +98,7 @@
 
 - **操作系统**：Windows 11（64 位），已启用 **Windows 虚拟机监控程序平台（WHPX）**。
 - **处理器**：支持硬件虚拟化的现代 x86_64 CPU（默认分配 8 核）。
-- **内存**：建议宿主机 ≥ 64 GB（默认虚拟机 32 GiB；启动预检要求保留 ≥ 42 GiB 可用物理内存与 ≥ 44 GiB 可用提交内存）。
+- **内存**：建议宿主机 ≥ 32 GB（32 GiB 虚拟机配置建议 ≥ 64 GB）；启动预检按实际分配的虚拟机内存动态计算安全余量（`VmGiB + 10 GiB` 可用物理内存 / `VmGiB + 12 GiB` 可用提交内存，例如 16 GiB 虚拟机要求 26/28 GiB，32 GiB 虚拟机要求 42/44 GiB）。
 - **显卡**：**支持 Vulkan 的 NVIDIA 独立显卡**（已在 **NVIDIA GeForce RTX 5060 Ti** 雷电 4 外接显卡上验证通过）。
   - *已知硬件限制*：**AMD Radeon 8060S**（RDNA 3.5 核显）存在 Windows `WATCHDOG 0x141` / `VK_ERROR_DEVICE_LOST` 掉卡问题（已向上游提交诊断报告 `steelbrain/reims-vgpu#309`）；Lavapipe 软件渲染仅作应急恢复参考。
 - **全新 Windows 环境构建依赖**：

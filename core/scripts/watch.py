@@ -45,6 +45,11 @@ _mguard_mod = importlib.util.module_from_spec(_mguard_spec)
 sys.modules['monitor_guard'] = _mguard_mod
 _mguard_spec.loader.exec_module(_mguard_mod)
 
+_sguard_spec = importlib.util.spec_from_file_location('session_guard', str(here / 'session_guard.py'))
+_sguard_mod = importlib.util.module_from_spec(_sguard_spec)
+sys.modules['session_guard'] = _sguard_mod
+_sguard_spec.loader.exec_module(_sguard_mod)
+
 HEARTBEAT_TIMEOUT_SEC = 15.0
 HEARTBEAT_DELAY_WARN_SEC = 5.0
 ACPI_GRACE_SEC = 25.0
@@ -95,7 +100,17 @@ def resolve_guest_disk():
                         break
             except Exception:
                 pass
-    p = Path(cand).resolve() if cand else (inst / 'Tahoe-5060Ti.qcow2').resolve()
+    if not cand:
+        for fallback in (
+            sv_root / 'disks' / 'macOS-Daily.qcow2',
+            sv_root / 'disks' / 'Tahoe-Daily.qcow2',
+            inst / 'macOS-Daily.qcow2',
+            inst / 'Tahoe-5060Ti.qcow2',
+        ):
+            if fallback.is_file():
+                cand = str(fallback)
+                break
+    p = Path(cand).resolve() if cand else (sv_root / 'disks' / 'macOS-Daily.qcow2').resolve()
     ps = str(p)
     if re.search(r'\\baseline\\|\\archives\\|\\evidence\\|^G:\\', ps, re.I):
         raise RuntimeError(f'SAFETY BLOCK: Refused protected read-only disk path {ps}')
@@ -103,7 +118,7 @@ def resolve_guest_disk():
 
 resolved_guest_disk = resolve_guest_disk()
 a = [
-    re.sub(r'file=[^,]+Tahoe[^,]+\.qcow2', lambda _m: f'file={resolved_guest_disk}', arg)
+    re.sub(r'file=[^,]+', lambda _m: f'file={resolved_guest_disk}', arg, count=1)
     if arg.startswith('id=disk,') else arg
     for arg in a
 ]
@@ -173,9 +188,9 @@ def guard():
     gf = root / 'guard.alive'
     if not gf.is_file():
         halt('Monitor guard.alive missing before launch')
-    mon_pid = _mguard_mod.parse_guard_pid(gf)
-    if mon_pid is not None and not _mguard_mod.is_windows_pid_alive(mon_pid):
-        halt(f'Independent monitor process exited before launch (PID={mon_pid})')
+    mon_pid, mon_start_ticks, _ = _mguard_mod.parse_guard_info(gf)
+    if mon_pid is not None and not _mguard_mod.is_windows_pid_alive(mon_pid, mon_start_ticks):
+        halt(f'Independent monitor process exited or PID reused before launch (PID={mon_pid})')
     # Allow brief clock tolerance on preflight; runtime loop uses strictly monotonic time.
     age = time.time() - gf.stat().st_mtime
     if age > HEARTBEAT_TIMEOUT_SEC:
@@ -237,7 +252,16 @@ def step(name, args, marker, env=None):
     print(name, 'PASS', round(time.monotonic() - start, 3))
     return s
 
-step('enum', [root / 'probe.exe'], 'vendor=10de device=2d04 type=2')
+_expected_enum_marker = 'type=2'
+if re.fullmatch(r'[0-9a-f]{4}:[0-9a-f]{4}', target_gpu_pci):
+    _ven, _dev = target_gpu_pci.split(':')
+    _expected_enum_marker = f'vendor={_ven} device={_dev} type=2'
+
+_probe_exe = root / 'probe.exe'
+if _probe_exe.is_file():
+    step('enum', [_probe_exe], _expected_enum_marker)
+elif mode == 'Enum':
+    raise RuntimeError(f'Diagnostic binary missing: {_probe_exe}')
 if mode == 'Enum':
     sys.exit()
 if mode == 'Clock':
@@ -249,7 +273,7 @@ if mode == 'Replay':
     os.environ['HOME'] = os.environ['USERPROFILE']
     stream = root / 'record/65068.0000.m2vr'
     assert hashlib.sha256(stream.read_bytes()).hexdigest() == '2d2dc98efe1e75192c983e27db808deb5ed5d923e04c53f1e10c8e5305f2e055'
-    s = step('play', [root / 'replay.exe', 'play', '--stream', stream, '--out', run / 'out', '--device-type', 'gpu', '--shader-cache', run / 'cache', '--gpu-wait-timeout', '2', '--video-handle', 'opaque-win32'], 'NVIDIA GeForce RTX 5060 Ti')
+    s = step('play', [root / 'replay.exe', 'play', '--stream', stream, '--out', run / 'out', '--device-type', 'gpu', '--shader-cache', run / 'cache', '--gpu-wait-timeout', '2', '--video-handle', 'opaque-win32'], target_gpu_name)
     rows = [s for s in (run / 'out/report.txt').read_text().splitlines() if s.startswith('completed #')]
     if len(rows) != 389 or not all({'commits=1', 'draws=1', 'skipped_calls=0', 'skipped_draws=0', 'failed_finishes=0'} <= set(z.split()) for z in rows):
         halt('Replay counters differ')
@@ -280,25 +304,41 @@ if mode == 'WSI':
 if mode in ('Firmware', 'Guest'):
     guard()
 
+_reims_dll_path = exe.parent / 'reims_vgpu_c.dll'
+_driver_version = _sguard_mod.query_nvidia_driver_version(target_gpu_uuid)
+_val_fingerprint = _sguard_mod.compute_validation_fingerprint(
+    gpu_uuid=target_gpu_uuid,
+    driver_version=_driver_version,
+    profile_path=here / 'profile.json',
+    reims_dll_path=_reims_dll_path if _reims_dll_path.is_file() else None,
+    manifest_path=(here / 'manifest.txt') if (here / 'manifest.txt').is_file() else None,
+    core_version='v0.8.2',
+)
+
+if mode == 'Guest':
+    ok_chk, why_chk = _sguard_mod.validate_marker_file(root / 'passed-Check.txt', _val_fingerprint)
+    if not ok_chk:
+        raise RuntimeError(f'Check validation marker invalid ({why_chk}). Re-run Check after GPU/driver/config/Core changes.')
+    fw_marker = root / f'passed-{group}-{guest_mode}-{refresh_hz}hz.txt'
+    ok_fw, why_fw = _sguard_mod.validate_marker_file(fw_marker, _val_fingerprint)
+    if not ok_fw:
+        raise RuntimeError(f'Firmware validation marker invalid ({why_fw}). Re-run Firmware for {guest_mode}@{refresh_hz}Hz.')
+
 if mode in ('Check', 'Guest'):
-    verify_tools_iso_file()
+    if not exe.is_file():
+        raise RuntimeError(f'Missing QEMU binary: {exe}. Build qemu-reims-vgpu (see docs/INSTALL-AND-BUILD.md).')
+    if tools_iso_enabled:
+        verify_tools_iso_file()
     guest_disk = resolved_guest_disk
-    is_shared_disk = guest_disk.parent == (sv_root / 'disks').resolve()
     def _qcow2_valid(p):
         try:
             with p.open('rb') as fh:
                 return fh.read(4) == b'QFI\xfb'
         except OSError:
             return False
-    has_disk = guest_disk.is_file() and _qcow2_valid(guest_disk) and (
-        is_shared_disk or (
-            (root / 'compare.log').is_file()
-            and (root / 'compare.log').read_text().strip() == 'Images are identical.'
-            and (root / 'disk.info').is_file()
-        )
-    )
+    has_disk = guest_disk.is_file() and _qcow2_valid(guest_disk)
     if mode == 'Guest' and not has_disk:
-        raise RuntimeError(f'Guest disk not ready or invalid qcow2: {guest_disk}. Migrate to disks\\Tahoe-Daily.qcow2 or run Prepare-GuestDisk.ps1.')
+        raise RuntimeError(f'Guest disk not ready or invalid qcow2: {guest_disk}. Place your licensed macOS .qcow2 or configure disk_path.')
     for z in a:
         if 'file=' in z:
             path = Path(z.split('file=')[-1].split(',')[0])
@@ -308,14 +348,17 @@ if mode in ('Check', 'Guest'):
                 if path.resolve() != guest_disk:
                     raise RuntimeError('unexpected disk path ' + z)
                 continue
-            if not path.is_file() or (path.parent != inst and not z.startswith('id=installer,if=none,format=raw,snapshot=on,')):
+            if not path.is_file():
+                raise RuntimeError(f'Missing required runtime image ({path}) referenced by argument: {z}')
+            if path.parent.resolve() != inst.resolve() and not z.startswith('id=installer,if=none,format=raw,snapshot=on,'):
                 raise RuntimeError('unexpected path ' + z)
     assert any(str(guest_disk) in z for z in a)
     if mode == 'Check':
-        (root / 'passed-Check.txt').write_text(str(run), encoding='utf8')
+        _sguard_mod.write_validation_marker(root / 'passed-Check.txt', run, _val_fingerprint)
         disk_note = f'ready ({guest_disk})' if has_disk else f'deferred ({guest_disk})'
         print(
-            f'Verified 5060 Ti v0.8.0 config (mode={guest_mode}@{refresh_hz}Hz/scale={guest_scale}/win={window_mode}, '
+            f'Verified SVMetal v0.8.2 config (gpu={target_gpu_name}/{target_gpu_pci}, drv={_driver_version or "N/A"}, '
+            f'mode={guest_mode}@{refresh_hz}Hz/scale={guest_scale}/win={window_mode}, '
             f'net={network_enabled}/{nic_model}, clip={clipboard_enabled}, tools_iso={tools_iso_enabled}, '
             f'audio={audio_enabled}/{audio_device}/{audio_backend}/{audio_profile}/{audio_rate}Hz/'
             f'ring={audio_params["qemu_dsound_out_buffer_ms"]}ms/in={audio_input_enabled}/diag={audio_diag_trace_enabled}, '
@@ -330,12 +373,14 @@ assert mode in ('Firmware', 'Guest')
 need_xhci = clipboard_enabled or (audio_enabled and audio_device == 'usb-audio') or (usb_passthrough_enabled and len(usb_whitelist) > 0)
 if mode in ('Firmware', 'Headless'):
     gfx = next(x for x in a if x.startswith('reims-graphics-pci,'))
+    mem_val = a[a.index('-m') + 1] if '-m' in a else '32768M'
+    smp_val = a[a.index('-smp') + 1] if '-smp' in a else '8,sockets=1,cores=8,threads=1'
     shutil.copyfile(inst / 'OVMF_VARS.fd', run / 'vars.fd')
     a = a[:2] + [
         '-nodefaults', '-no-user-config',
         '-machine', 'q35,sata=off,memory-backend=ram,max-ram-below-4g=1G',
-        '-object', 'memory-backend-ram,id=ram,size=32768M,share=on',
-        '-m', '32768M', '-smp', '8,sockets=1,cores=8,threads=1',
+        '-object', f'memory-backend-ram,id=ram,size={mem_val},share=on',
+        '-m', mem_val, '-smp', smp_val,
         '-accel', 'whpx,nested-virt=off',
         '-drive', 'if=pflash,format=raw,readonly=on,file=' + str(inst / 'OVMF_CODE.fd'),
         '-drive', 'if=pflash,format=raw,file=' + str(run / 'vars.fd'),
@@ -450,7 +495,8 @@ server = socket.socket()
 server.bind(('127.0.0.1', 0))
 server.listen(1)
 server.settimeout(0.25)
-a[a.index('-qmp') + 1] = 'tcp:127.0.0.1:' + str(server.getsockname()[1])
+qmp_port = server.getsockname()[1]
+a[a.index('-qmp') + 1] = 'tcp:127.0.0.1:' + str(qmp_port)
 cmd = [str(exe)] + [x.replace('RUNPATH', str(run)) for x in a]
 for k in ('REIMS_VGPU_RECORD', 'REIMS_VGPU_TRACE'):
     os.environ.pop(k, None)
@@ -458,13 +504,14 @@ if mode == 'Firmware':
     os.environ['REIMS_VGPU_TRACE'] = str(run / 'trace.log')
     os.environ['REIMS_VGPU_RECORD'] = str(run / 'record')
 assert group in ('A', 'B')
-(run / 'cmd.json').write_text(json.dumps(cmd, indent=2), encoding='utf8')
+# Redact Apple SMC OSK & secret tokens before persisting cmd.json or env.txt
+(run / 'cmd.json').write_text(json.dumps(_sguard_mod.redact_cmd(cmd), indent=2), encoding='utf8')
 (run / 'profile-snapshot.json').write_text(json.dumps(prof, indent=2), encoding='utf8')
 (run / 'env.txt').write_text(
     '\n'.join(
-        k + '=' + ('<REDACTED>' if k.endswith('_TOKEN') else v)
+        _sguard_mod.redact_env_line(k, v)
         for k, v in sorted(os.environ.items())
-        if k.startswith(('SV075_', 'SV077_', 'SV078_', 'SV079_', 'SV0791_', 'SV080_', 'LP_NUM', 'VK_', 'LIBVA_', 'MESA_VK', 'REIMS_VGPU'))
+        if k.startswith(('SV075_', 'SV077_', 'SV078_', 'SV079_', 'SV0791_', 'SV080_', 'SVMETAL_', 'LP_NUM', 'VK_', 'LIBVA_', 'MESA_VK', 'REIMS_VGPU'))
     ),
     encoding='utf8'
 )
@@ -830,23 +877,18 @@ if drag_drop_enabled:
         )
         print(f'SV081 SVTransfer progress UI PID {transfer_ui_proc.pid} (auto-popup on drop)')
 
-# Exclusive lockfile on shared/daily guest disk so two QEMU instances can NEVER write concurrently
+# Atomic exclusive lockfile on shared/daily guest disk (O_CREAT | O_EXCL + PID/start_filetime stale verification)
 disk_lock_path = None
+disk_lock_payload = None
 if mode == 'Guest':
     disk_lock_path = Path(str(resolved_guest_disk) + '.svmetal.lock')
-    if disk_lock_path.exists():
-        try:
-            old_info = json.loads(disk_lock_path.read_text(encoding='utf8'))
-            old_pid = int(old_info.get('pid', 0))
-            if old_pid > 0:
-                chk = sp.run(['tasklist', '/FI', f'PID eq {old_pid}'], capture_output=True, text=True)
-                if str(old_pid) in chk.stdout and 'qemu' in chk.stdout.lower():
-                    raise RuntimeError(f'Disk {resolved_guest_disk} is actively locked by running QEMU PID {old_pid}')
-        except RuntimeError:
-            raise
-        except Exception:
-            pass
-    disk_lock_path.write_text(json.dumps({'pid': os.getpid(), 'core': 'v0.8.2', 'run': str(run), 'started': datetime.now().isoformat()}, indent=2), encoding='utf8')
+    disk_lock_payload = _sguard_mod.acquire_disk_lock(
+        disk_lock_path,
+        owner_pid=os.getpid(),
+        session_id=run.name,
+        run_dir=run,
+        core_version='v0.8.2',
+    )
 
 power_guard = _power_mod.HostPowerGuard(f'SVMetal Core v0.8.2 {mode} active (screen-off and lock allowed)')
 power_status = power_guard.acquire()
@@ -873,8 +915,20 @@ epoch = int(time.time())
 (run / 'epoch.txt').write_text(str(epoch), encoding='utf8')
 p = sp.Popen(cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=-1)
 print('QEMU PID', p.pid)
-if disk_lock_path is not None:
-    disk_lock_path.write_text(json.dumps({'pid': p.pid, 'watcher_pid': os.getpid(), 'core': 'v0.8.2', 'run': str(run), 'started': datetime.now().isoformat()}, indent=2), encoding='utf8')
+active_session_path = root / 'active-session.json'
+_sguard_mod.write_active_session(
+    active_session_path,
+    session_id=run.name,
+    mode=mode,
+    core_id='v0.8.2',
+    qemu_pid=p.pid,
+    watcher_pid=watcher_pid,
+    qmp_port=qmp_port,
+    disk_path=resolved_guest_disk,
+    run_dir=run,
+)
+if disk_lock_path is not None and disk_lock_payload is not None:
+    _sguard_mod.update_disk_lock_qemu(disk_lock_path, disk_lock_payload, p.pid)
 
 clip_stop_file = None
 if clip_port is not None:
@@ -1034,6 +1088,18 @@ finally:
             pass
     for t in threads:
         t.join(2)
+    try:
+        if observer.poll() is None:
+            observer.wait(timeout=4)
+    except Exception:
+        try:
+            observer.terminate()
+        except Exception:
+            pass
+    try:
+        active_session_path.unlink(missing_ok=True)
+    except OSError:
+        pass
     if disk_lock_path is not None:
         try:
             disk_lock_path.unlink(missing_ok=True)
@@ -1138,6 +1204,6 @@ if mode == 'Guest':
     if not verified or any(m not in evidence for m in required):
         raise RuntimeError('Guest profile not verified; inspect logs')
 if mode == 'Firmware' and verified:
-    (root / f'passed-{group}.txt').write_text(str(run), encoding='utf8')
-    (root / f'passed-{group}-{guest_mode}.txt').write_text(str(run), encoding='utf8')
-    (root / f'passed-{group}-{guest_mode}-{refresh_hz}hz.txt').write_text(str(run), encoding='utf8')
+    _sguard_mod.write_validation_marker(root / f'passed-{group}.txt', run, _val_fingerprint)
+    _sguard_mod.write_validation_marker(root / f'passed-{group}-{guest_mode}.txt', run, _val_fingerprint)
+    _sguard_mod.write_validation_marker(root / f'passed-{group}-{guest_mode}-{refresh_hz}hz.txt', run, _val_fingerprint)

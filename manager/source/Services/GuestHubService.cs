@@ -585,15 +585,29 @@ namespace SVMetalManager.Services
             var coreRoot = _adapterGetter?.Invoke()?.Runtime?.RootPath;
             if (!string.IsNullOrEmpty(coreRoot) && Directory.Exists(coreRoot))
             {
-                AddIfExists(map, "svclip-agent.pl",  Path.Combine(coreRoot, @"clipboard\macos\svclip-agent.pl"));
-                AddIfExists(map, "svclip-ctl.sh",    Path.Combine(coreRoot, @"clipboard\macos\svclip-ctl.sh"));
-                AddIfExists(map, "svdrop-agent.pl",  Path.Combine(coreRoot, @"transfer\macos\svdrop-agent.pl"));
-                AddIfExists(map, "svdrop-ctl.sh",    Path.Combine(coreRoot, @"transfer\macos\svdrop-ctl.sh"));
-                AddIfExists(map, "svshare-mount.sh", Path.Combine(coreRoot, @"share\macos\svshare-mount.sh"));
-                AddIfExists(map, "svaudio-check.sh", Path.Combine(coreRoot, @"audio\macos\svaudio-check.sh"));
-                AddIfExists(map, "svproxy.sh",       Path.Combine(coreRoot, @"network\macos\svproxy.sh"));
+                // Public repo layout (core/tools-iso/payload/...) first, with legacy R&D layout fallback
+                string isoPayload = Path.Combine(coreRoot, @"tools-iso\payload");
+                AddFirstExists(map, "svclip-agent.pl",  Path.Combine(isoPayload, @"clipboard\svclip-agent.pl"),  Path.Combine(coreRoot, @"clipboard\macos\svclip-agent.pl"));
+                AddFirstExists(map, "svclip-ctl.sh",    Path.Combine(isoPayload, @"clipboard\svclip-ctl.sh"),    Path.Combine(coreRoot, @"clipboard\macos\svclip-ctl.sh"));
+                AddFirstExists(map, "svdrop-agent.pl",  Path.Combine(isoPayload, @"transfer\svdrop-agent.pl"),   Path.Combine(coreRoot, @"transfer\macos\svdrop-agent.pl"));
+                AddFirstExists(map, "svdrop-ctl.sh",    Path.Combine(isoPayload, @"transfer\svdrop-ctl.sh"),     Path.Combine(coreRoot, @"transfer\macos\svdrop-ctl.sh"));
+                AddFirstExists(map, "svshare-mount.sh", Path.Combine(isoPayload, @"share\svshare-mount.sh"),     Path.Combine(coreRoot, @"share\macos\svshare-mount.sh"));
+                AddFirstExists(map, "svaudio-check.sh", Path.Combine(isoPayload, @"audio\svaudio-check.sh"),     Path.Combine(coreRoot, @"audio\macos\svaudio-check.sh"));
+                AddFirstExists(map, "svproxy.sh",       Path.Combine(isoPayload, @"network\svproxy.sh"),         Path.Combine(coreRoot, @"network\macos\svproxy.sh"));
             }
             return map;
+        }
+
+        private static void AddFirstExists(Dictionary<string, string> map, string name, params string[] candidates)
+        {
+            foreach (string c in candidates)
+            {
+                if (!string.IsNullOrEmpty(c) && File.Exists(c))
+                {
+                    map[name] = c;
+                    return;
+                }
+            }
         }
 
         private static void AddIfExists(Dictionary<string, string> map, string name, string fullPath)

@@ -773,7 +773,7 @@ def main() -> int:
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
     if args.self_test:
-        qemu = args.qemu or (Path(__file__).resolve().parents[1] / "work/sv076/ti/fixed/qemu/bin/qemu-system-x86_64.exe")
+        qemu = args.qemu or (Path(__file__).resolve().parents[2] / "work/qemu/bin/qemu-system-x86_64.exe")
         return run_self_test(qemu)
     ap.print_help()
     return 0

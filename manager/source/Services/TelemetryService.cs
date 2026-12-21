@@ -196,8 +196,8 @@ namespace SVMetalManager.Services
             snap.HostTotalCommitGiB = mem.totalCommitGiB;
             snap.HostAvailCommitGiB = mem.availCommitGiB;
 
-            // 2. QEMU Process (Real)
-            SampleQemuProcess(snap);
+            // 2. Verified SVMetal QEMU Process ONLY (never mistakes unrelated third-party QEMU processes)
+            SampleQemuProcess(snap, adapter);
 
             // 3. RTX 5060 Ti GPU via nvidia-smi (Real, strictly scoped by UUID!)
             SampleNvidia5060Ti(snap);
@@ -263,16 +263,18 @@ namespace SVMetalManager.Services
             return Math.Max(0, Math.Min(100, busy));
         }
 
-        private void SampleQemuProcess(TelemetrySnapshot snap)
+        private void SampleQemuProcess(TelemetrySnapshot snap, ICoreAdapter adapter)
         {
             Process qemu = null;
             try
             {
-                var procs = Process.GetProcessesByName("qemu-system-x86_64");
-                if (procs.Length > 0) qemu = procs[0];
-                for (int i = 1; i < procs.Length; i++) procs[i].Dispose();
+                string workDir = adapter?.Runtime?.TiWorkPath ?? Path.Combine(_cfg.SvmetalRoot, @"core\work");
+                if (VmIdentityService.TryGetActiveSession(workDir, out var sess))
+                {
+                    qemu = Process.GetProcessById(sess.QemuPid);
+                }
             }
-            catch { }
+            catch { qemu = null; }
 
             if (qemu == null)
             {
@@ -342,7 +344,7 @@ namespace SVMetalManager.Services
 
         private void SampleNvidia5060Ti(TelemetrySnapshot snap)
         {
-            string smi = @"C:\Windows\System32\nvidia-smi.exe";
+            string smi = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "nvidia-smi.exe");
             if (!File.Exists(smi)) return;
             string targetUuid = ResolveTargetGpuUuid();
             if (string.IsNullOrWhiteSpace(targetUuid))

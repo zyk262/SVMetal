@@ -46,6 +46,7 @@ namespace SVMetalManager.Services
                 ReadTailEntries(Path.Combine(targetRun, "share.log"), "WebDAV", list, 120);
                 ReadTailEntries(Path.Combine(targetRun, "midi.log"), "MIDI", list, 120);
                 ReadTailEntries(Path.Combine(targetRun, "enum.log"), "Vulkan", list, 100);
+                ReadTailEntries(Path.Combine(targetRun, "events.log"), "WATCHDOG", list, 100);
                 ReadTailEntries(Path.Combine(targetRun, "events.txt"), "WATCHDOG", list, 100);
             }
 
@@ -59,7 +60,7 @@ namespace SVMetalManager.Services
             // Latest WATCHDOG dump records (read-only metadata, never binary dump!)
             try
             {
-                string wdDir = @"C:\Windows\LiveKernelReports\WATCHDOG";
+                string wdDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"LiveKernelReports\WATCHDOG");
                 if (Directory.Exists(wdDir))
                 {
                     foreach (var f in new DirectoryInfo(wdDir).GetFiles("WATCHDOG-*.dmp").OrderByDescending(x => x.LastWriteTime).Take(5))
@@ -213,7 +214,7 @@ namespace SVMetalManager.Services
 
         private static void CopyScrubbedText(string src, string dst)
         {
-            string raw = File.ReadAllText(src, Encoding.UTF8);
+            string raw = VmIdentityService.ReadAllTextShared(src);
             File.WriteAllText(dst, ManagerLogger.Scrub(raw), new UTF8Encoding(false));
         }
     }

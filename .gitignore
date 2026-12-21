@@ -52,6 +52,10 @@ preflight.csv
 memory.log
 passed-*.txt
 *.svmetal.lock
+active-session.json
+build-provenance.json
+core/tests/*-report*.json
+manager/tests/*-report*.json
 
 # Python & IDE caches
 __pycache__/

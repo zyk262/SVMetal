@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a reproducible bug in SVMetal Core or SVMetal Manager
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! **Never paste personal tokens, Apple SMC OSK keys, raw memory dumps, or macOS images.**
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - SVMetal Core (scripts / patches / runtime)
+        - SVMetal Manager (Windows WPF GUI)
+        - macOS Guest Agent / Tools ISO
+        - Setup / Build / CI
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SVMetal Version / Commit
+      placeholder: e.g., v0.8.2-alpha.2 (commit abc1234)
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Host Hardware & OS Environment
+      description: Windows build, CPU, RAM, NVIDIA GPU model & driver version, connection (PCIe / TB4 eGPU).
+      placeholder: |
+        - Windows 11 Build:
+        - CPU / RAM:
+        - GPU & Driver:
+        - WHPX Enabled: Yes/No
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `...`
+        2. Observe `...`
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Logs / Error Output
+      description: Paste relevant scrubbed log lines (redact any GPU UUID, usernames, tokens, or OSK).
+      render: text

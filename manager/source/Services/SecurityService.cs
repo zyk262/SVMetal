@@ -100,6 +100,7 @@ namespace SVMetalManager.Services
         {
             ageSeconds = 9999;
             monitorPid = 0;
+            long startTicks = 0;
             statusDetail = "未运行（无 guard.alive 心跳文件）";
             string p = Path.Combine(tiWorkPath, "guard.alive");
             if (!File.Exists(p)) return false;
@@ -107,12 +108,18 @@ namespace SVMetalManager.Services
             try
             {
                 string raw = ReadAllTextShared(p);
-                foreach (string line in raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                var lines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length >= 1 && int.TryParse(lines[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0)
                 {
-                    if (int.TryParse(line.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0)
+                    monitorPid = parsed;
+                }
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    string ln = lines[i].Trim();
+                    if (ln.StartsWith("start_ticks=", StringComparison.OrdinalIgnoreCase) &&
+                        long.TryParse(ln.Substring(12).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long st) && st > 0)
                     {
-                        monitorPid = parsed;
-                        break;
+                        startTicks = st;
                     }
                 }
             }
@@ -121,9 +128,9 @@ namespace SVMetalManager.Services
             ageSeconds = (DateTime.UtcNow - File.GetLastWriteTimeUtc(p)).TotalSeconds;
             if (ageSeconds < 0 && ageSeconds > -300) ageSeconds = 0; // tolerate small wall-clock step-back while PID is verified
 
-            if (monitorPid > 0 && !IsProcessAlive(monitorPid))
+            if (monitorPid > 0 && !VmIdentityService.IsProcessAliveWithStartTime(monitorPid, startTicks))
             {
-                statusDetail = $"监控进程已退出（PID {monitorPid} 不再存活，最后心跳 {ageSeconds:F1}s 前）";
+                statusDetail = $"监控进程已退出或 PID 已被复用（PID {monitorPid}，最后心跳 {ageSeconds:F1}s 前）";
                 return false;
             }
 
@@ -200,10 +207,27 @@ namespace SVMetalManager.Services
                 Advice = activeLocked ? "请先在「日志中心」排查故障原因，由人工确认后再决定处置，管理器绝不自动清锁。" : ""
             });
 
-            // 3. GPU UUID & RTX 5060 Ti limits
+            // 3. Target GPU UUID & configurable safety limits (loaded from core/config/gpu.json, never hardcoded to one card)
+            double maxTempC = 72.0, idleMaxUtil = 10.0, idleMaxPowerW = 45.0;
+            try
+            {
+                string gpuJson = Path.Combine(_cfg.SvmetalRoot, @"core\config\gpu.json");
+                if (File.Exists(gpuJson))
+                {
+                    var gd = JsonHelper.ReadDictFile(gpuJson);
+                    double? t = JsonHelper.GetNullableDouble(gd, "max_temp_c");
+                    double? u = JsonHelper.GetNullableDouble(gd, "idle_max_util_pct");
+                    double? pw = JsonHelper.GetNullableDouble(gd, "idle_max_power_w");
+                    if (t.HasValue && t.Value > 30) maxTempC = t.Value;
+                    if (u.HasValue && u.Value > 0) idleMaxUtil = u.Value;
+                    if (pw.HasValue && pw.Value > 5) idleMaxPowerW = pw.Value;
+                }
+            }
+            catch { }
+
             bool gpuOk = latestTelemetry != null && latestTelemetry.GpuAvailable && latestTelemetry.GpuUuidMatches;
-            bool gpuIdle = gpuOk && latestTelemetry.GpuUtilPercent <= 10.0 && latestTelemetry.GpuPowerW <= 45.0;
-            bool gpuSafeLimits = gpuOk && latestTelemetry.GpuTempC < 75.0 && (latestTelemetry.PcieReplayCount ?? 0) == 0;
+            bool gpuIdle = gpuOk && latestTelemetry.GpuUtilPercent <= idleMaxUtil && latestTelemetry.GpuPowerW <= idleMaxPowerW;
+            bool gpuSafeLimits = gpuOk && latestTelemetry.GpuTempC < maxTempC && (latestTelemetry.PcieReplayCount ?? 0) == 0;
             report.Items.Add(new SecurityCheckItem
             {
                 Name = "目标 NVIDIA GPU UUID 锁定",
@@ -218,21 +242,25 @@ namespace SVMetalManager.Services
                 Passed = gpuSafeLimits && (!requireDiskAndMonitor || gpuIdle),
                 Blocking = requireDiskAndMonitor,
                 Detail = gpuOk
-                    ? $"温度 {latestTelemetry.GpuTempC:F0}°C (<75°C)，功耗 {latestTelemetry.GpuPowerW:F2} W (<=45W)，占用 {latestTelemetry.GpuUtilPercent:F0}% (<=10%)，PCIe Replay={latestTelemetry.PcieReplayCount?.ToString() ?? "未知"}"
+                    ? $"温度 {latestTelemetry.GpuTempC:F0}°C (<{maxTempC:F0}°C)，功耗 {latestTelemetry.GpuPowerW:F2} W (<={idleMaxPowerW:F0}W)，占用 {latestTelemetry.GpuUtilPercent:F0}% (<={idleMaxUtil:F0}%)，PCIe Replay={latestTelemetry.PcieReplayCount?.ToString() ?? "未知"}"
                     : "GPU 遥测不可用",
                 Advice = gpuSafeLimits ? "" : "请等待目标 NVIDIA GPU 空闲或检查温度/功耗/PCIe Replay。"
             });
 
-            // 4. Memory & commit thresholds (>=42 GiB phys, >=44 GiB commit for Guest/Firmware)
+            // 4. Dynamic memory & commit thresholds derived from VM MemoryMiB (+10 GiB phys / +12 GiB commit safety margin)
+            var prof = adapter.ReadProfile();
+            double vmGiB = Math.Ceiling((prof != null && prof.MemoryMiB > 0 ? prof.MemoryMiB : 32768) / 1024.0);
+            double reqPhysGiB = Math.Max(6.0, vmGiB + 10.0);
+            double reqCommitGiB = Math.Max(8.0, vmGiB + 12.0);
             var mem = ReadHostMemory();
-            bool memOk = mem.availPhysGiB >= 42.0 && mem.availCommitGiB >= 44.0;
+            bool memOk = mem.availPhysGiB >= reqPhysGiB && mem.availCommitGiB >= reqCommitGiB;
             report.Items.Add(new SecurityCheckItem
             {
-                Name = "宿主内存安全门槛 (42 / 44 GiB)",
+                Name = $"宿主内存安全门槛 ({reqPhysGiB:F0} / {reqCommitGiB:F0} GiB)",
                 Passed = memOk,
                 Blocking = requireDiskAndMonitor,
-                Detail = $"可用物理内存 {mem.availPhysGiB:F2} GiB / 可用提交内存 {mem.availCommitGiB:F2} GiB",
-                Advice = memOk ? "" : "启动 32 GiB 虚拟机需至少保留 42 GiB 物理内存与 44 GiB 提交内存（管理器不自动关闭其他程序）。"
+                Detail = $"可用物理内存 {mem.availPhysGiB:F2} GiB / 可用提交内存 {mem.availCommitGiB:F2} GiB（按 {vmGiB:F0} GiB 虚拟机动态计算）",
+                Advice = memOk ? "" : $"启动 {vmGiB:F0} GiB 虚拟机需至少保留 {reqPhysGiB:F0} GiB 物理内存与 {reqCommitGiB:F0} GiB 提交内存（管理器不自动关闭其他程序）。"
             });
 
             // 5. Independent Admin Monitor (Watch-NVIDIA.ps1 -> guard.alive, 15s tolerance + live PID check)
@@ -253,7 +281,7 @@ namespace SVMetalManager.Services
                 Passed = rt.ManifestIntact,
                 Blocking = true,
                 Detail = rt.IntegritySummary,
-                Advice = rt.ManifestIntact ? "" : "请核对 outputs\\SVMetal-076\\Ti\\manifest.txt 与文件完整性。"
+                Advice = rt.ManifestIntact ? "" : $"请运行 core\\scripts\\Initialize-SVMetalInstance.ps1 刷新 {Path.Combine(rt.TiOutputPath, "manifest.txt")}。"
             });
 
             // 7. Independent Guest Disk
@@ -269,7 +297,7 @@ namespace SVMetalManager.Services
             // 8. WATCHDOG dumps (read-only)
             try
             {
-                string wdDir = @"C:\Windows\LiveKernelReports\WATCHDOG";
+                string wdDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"LiveKernelReports\WATCHDOG");
                 if (Directory.Exists(wdDir))
                 {
                     foreach (var f in new DirectoryInfo(wdDir).GetFiles("WATCHDOG-*.dmp").OrderByDescending(x => x.LastWriteTime).Take(10))

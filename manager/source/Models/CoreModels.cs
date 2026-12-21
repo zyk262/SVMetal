@@ -63,8 +63,8 @@ namespace SVMetalManager.Models
         public string Version { get; set; } = "";
         public string ReleaseDate { get; set; } = "";
         public string RelativeRoot { get; set; } = "";
-        public string TiOutputRel { get; set; } = "outputs\\SVMetal-076\\Ti";
-        public string TiWorkRel { get; set; } = "work\\sv076\\ti";
+        public string TiOutputRel { get; set; } = "scripts";
+        public string TiWorkRel { get; set; } = "work";
         public string ToolsIsoRel { get; set; } = "";
         public string SharedDirRel { get; set; } = "shared";
         public string TransferScriptRel { get; set; } = "";

@@ -12,7 +12,7 @@
   "isReadOnlyBaseline": false,
   "allowLaunch": true,
   "allowEditConfig": true,
-  "acceptanceStatus": "Host & simulation regression 8/8 PASS; real macOS 2560x1600, audio, clipboard, NAT, drag-drop verified on RTX 5060 Ti; >=2h continuous stability & Logic Pro acceptance pending",
+  "acceptanceStatus": "R&D v0.8.2 passed 2h08m real macOS soak on RTX 5060 Ti (2560x1600@120Hz, 0 PCIe Replay, 0 Device Lost); public clean-rebuild alpha.2 verified via CI, host & simulation tests; Logic Pro & multi-GPU pending",
   "macosVersion": "macOS (user-supplied, licensed installation)",
   "features": [
     "Modern Standby (S0ix) host power guard (PowerRequestSystemRequired + PowerRequestExecutionRequired; allows screen-off & lock screen)",

@@ -2,15 +2,18 @@
 
 **GPU-Accelerated macOS Virtualization Stack & Native Windows Desktop Manager (QEMU + WHPX + Reims vGPU + Metal2Vulkan + NVIDIA Vulkan)**
 
+[![CI](https://github.com/zyk262/SVMetal/actions/workflows/ci.yml/badge.svg)](https://github.com/zyk262/SVMetal/actions/workflows/ci.yml)
 [![Release Stage](https://img.shields.io/badge/Status-Alpha%20%2F%20Pre--Release-yellow)](docs/VERIFICATION-EVIDENCE.md)
-[![Core Version](https://img.shields.io/badge/SVMetal_Core-v0.8.2-blue)](core/UPSTREAM-VERSIONS.json)
+[![Core Version](https://img.shields.io/badge/SVMetal_Core-v0.8.2--alpha.2-blue)](core/UPSTREAM-VERSIONS.json)
 [![Manager Version](https://img.shields.io/badge/SVMetal_Manager-v0.2.4-brightgreen)](manager/README.md)
 [![Manager License](https://img.shields.io/badge/Manager_License-MIT-green)](manager/LICENSE)
 [![Patches License](https://img.shields.io/badge/Core_Patches-GPL--2.0--or--later%20OR%20LGPL--3.0--or--later-orange)](core/patches/LICENSE)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Install & Build](docs/INSTALL-AND-BUILD.md) | [Compatibility](docs/COMPATIBILITY.md) | [FAQ & Troubleshooting](docs/FAQ-AND-TROUBLESHOOTING.md)
 
-> **Legal Notice:** SVMetal **does NOT** provide, host, or bundle macOS installer images, virtual disks, OpenCore/OVMF binaries, or Apple SMC keys. You are solely responsible for complying with the Apple macOS Software License Agreement and all applicable laws. See [LEGAL-MACOS.md](LEGAL-MACOS.md).
+> **Important Alpha & Legal Notice:**
+> - **Not a turnkey macOS VM package**: This Alpha release provides the SVMetal Manager, Core orchestration scripts, minimal upstream source patches, and guest enhancement Tools ISO. You must supply or build upstream `qemu-reims-vgpu`, OVMF/OpenCore firmware, and your own licensed macOS installation.
+> - **No Apple assets distributed**: SVMetal **does NOT** provide, host, or bundle macOS installer images, virtual disks, OpenCore/OVMF binaries, or Apple SMC keys. See [LEGAL-MACOS.md](LEGAL-MACOS.md).
 
 ---
 
@@ -71,21 +74,21 @@
 
 ---
 
-## 3. Honest Verification Status (Verified vs. Pending)
+## 3. Honest Verification Status (CI vs. Simulation vs. Public Alpha.2 Real macOS vs. Internal R&D Reference)
 
-SVMetal strictly distinguishes **host/simulation tests**, **real macOS interactive acceptance**, **peak measured performance**, and **long-term stability**:
+SVMetal strictly separates **GitHub Actions CI checks**, **host/simulation tests**, **clean public `v0.8.2-alpha.2` rebuild real-macOS acceptance**, and **earlier internal R&D soak data**. Internal R&D soak duration is **never** attributed to the public `alpha.2` rebuild.
 
-| Area | Host / Simulation | Real macOS Guest | Notes |
-|---|---|---|---|
-| **Display & Scaling** (`1280×720`, `1920×1080`, `2560×1600`, windowed/fullscreen, mouse, 175% DPI) | PASS | **PASS** (RTX 5060 Ti) | Peak measured **`120.7 FPS`** guest new / **`120.6 FPS`** host unique (`MAILBOX`) on `2560×1600 @ 120Hz`; sustained FPS depends on guest workload & PCIe/TB4 bandwidth. |
-| **Audio Output** (VirtIO Sound + DirectSound `>= 120ms` ring buffer) | PASS | **PASS** | System alerts, YouTube audio, stereo 48 kHz L/R, A/V sync (`dsound_errors = 0` over 2+ hours); microphone disabled by default to prevent Windows Bluetooth HFP degradation. |
-| **Networking** (QEMU SLIRP NAT + `virtio-net-pci` + optional host local proxy) | PASS | **PASS** | DHCP, DNS, HTTPS, App Store verified; zero host firewall modifications. |
-| **Bidirectional Clipboard (`SVClip`) & Drag-and-Drop (`SVTransfer`)** | PASS | **PASS** (Core v0.7.9.1+) | Text UTF-8/Emoji/multi-line clipboard + single/multi-file/folder drag-drop with SHA-256 verified (regression fix in v0.8.1 via `SO_EXCLUSIVEADDRUSE` + parent-PID watchdog). |
-| **Unified Guest Agent (`Install SVMetal Agent.app`) & Real Guest Telemetry** | PASS | **PASS** | Graphical Finder install, live macOS CPU/Memory telemetry, and clean shutdown verified. |
-| **Core v0.8.2 Long-Run Stability Guard** (Modern Standby, Incremental Events, 15s Monotonic, FileShare Stress, ACPI) | **8/8 PASS** | **PASS on Live R&D Build (2.14+ Hours)** | Live R&D Core `v0.8.2` build (`2560×1600 @ 120Hz`, RTX 5060 Ti) ran **2 h 08 min (`7,700 s`)** continuously: 7,221 NVML samples, max `52°C` (avg `35.8°C`), max `37.49 W`, max `2,371 MiB` VRAM, `PCIe Replay = 0`, `0` Device Lost, `0` new `WATCHDOG`, `dsound_errors = 0`, 29 transient `5.0–5.2s` delays survived. *Public rebased patch build (`0001`–`0003`) has passed Cargo build, Rust unit tests, and 44/44 C-ABI export checks, but has NOT yet been run in a separate real macOS boot test (ABI parity ≠ full runtime behavioral equivalence).* |
-| **CoreMIDI / Low-Latency Audio / Logic Pro Compatibility** | Host MIDI/Audio loopback only | **NOT YET VERIFIED** | **Alpha / Pre-Release — Do NOT assume Logic Pro compatibility yet.** Full Logic Pro & low-latency DAW testing is planned for a future milestone. |
+| Area | GitHub Actions CI (No GPU) | Host / Simulation | Public `v0.8.2-alpha.2` Clean Rebuild (Real macOS) | Notes |
+|---|---|---|---|---|
+| **Static Lint, Privacy Scan, PS 5.1 BOM, Upstream Patch Stack (`0001`–`0003`) & Rust Core Build** | **4/4 PASS** | **PASS** | **PASS** | Cleanly cloned & built from PR #1 source (`reims_vgpu_c.dll`, `SVMetalManager.exe`, `svmetal-tools-v082.iso`) with zero reused internal binaries. |
+| **Core Stability Guards** (Modern Standby, Incremental Events, 15s Monotonic, PID Reuse, Atomic Disk Lock, Fingerprint Invalidation, Python 3.10+) | **12/12 PASS** | **12/12 PASS** | **Short-Run Verified (4m 52s)** | Live `alpha.2` session (`291.86 s`, RTX 5060 Ti, `2560×1600 @ 120Hz`): lock-screen/display-off survived, `0` Device Lost, `0` WATCHDOG, `0` STOP, `PCIe Replay = 0`, `monitor_max_delay = 0.766 s`, clean QMP guest shutdown. **30m / 60m / 120m soak & reboot-persistence remain UNVERIFIED on `alpha.2`.** *(For historical reference only: an earlier internal R&D `v0.8.2` build ran 2 h 08 min / `7,700 s` continuously.)* |
+| **Display & Scaling** (`2560×1600 @ 120Hz`, Window/Fullscreen/Resize, 175% DPI, Manager Telemetry) | Patch stack & build | **PASS** | **PASS** (RTX 5060 Ti) | Real `alpha.2` session observed `2560×1600 @ 120Hz` scanout, dynamic swapchain resize (`MAILBOX`), peak **`120.2 FPS`** guest new / **`120.2 FPS`** host unique, `11,400+` frames presented, `72,757` Metal-to-Vulkan completion handlers (`p99 0.057 ms`). *Explicit macOS System Information **"Metal 3"** UI check remains **UNVERIFIED** on `alpha.2`.* |
+| **Audio Output** (VirtIO Sound + DirectSound `>= 120 ms` ring buffer) | Syntax / param checks | **PASS** | **PASS** | Real `alpha.2` session verified stereo 48 kHz playback (`35,664 B` ring, `51` placements, `dsound_gaps = 0`, `dsound_errors = 0`). |
+| **NAT Networking, Proxy, Bidirectional Clipboard (`SVClip`) & Drag-and-Drop (`SVTransfer`)** | **PASS** (`test_svtransfer_e2e.py --ci`, Perl/Bash lint, Tools ISO verify) | **PASS** | **PASS** | Real `alpha.2` session verified NAT & proxy, bidirectional clipboard (`win->mac` + `mac->win`, 0 plaintext logged), and single-file, multi-file & folder drag-and-drop (`transfer.log` confirmed completed transfers). |
+| **Guest Agent Connection & OTA Update** | **PASS** (`--hub-self-test`) | **PASS** | **UNVERIFIED on `alpha.2`** | Manager Guest Hub started cleanly on `127.0.0.1:18095`; live macOS agent pairing & update were not exercised in the `alpha.2` acceptance session. |
+| **CoreMIDI / Low-Latency Audio / Logic Pro Compatibility** | Not tested | Host loopback only | **NOT YET VERIFIED** | **Alpha / Pre-Release — Do NOT assume Logic Pro compatibility or pro low-latency audio yet.** Planned for Core `v0.9.0` + Manager `v0.3.0`. |
 
-See [docs/VERIFICATION-EVIDENCE.md](docs/VERIFICATION-EVIDENCE.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for complete details.
+See [docs/VERIFICATION-EVIDENCE.md](docs/VERIFICATION-EVIDENCE.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), and [docs/RELEASE-NOTES-v0.8.2-alpha.2.md](docs/RELEASE-NOTES-v0.8.2-alpha.2.md) for complete details.
 
 ---
 
@@ -93,7 +96,7 @@ See [docs/VERIFICATION-EVIDENCE.md](docs/VERIFICATION-EVIDENCE.md) and [docs/COM
 
 - **OS**: Windows 11 (x64) with **Windows Hypervisor Platform (WHPX)** enabled.
 - **CPU**: Modern x86_64 CPU with hardware virtualization (tested on AMD Ryzen AI Max+ 395, 8 vCPUs assigned).
-- **RAM**: >= 64 GB host RAM recommended (default VM profile uses 32 GiB; Core enforces >= 42 GiB free physical RAM and >= 44 GiB available commit before VM launch).
+- **RAM**: >= 32 GB host RAM (64 GB+ recommended for 32 GiB VM profile). Memory preflight dynamically scales from configured VM RAM (`VmGiB + 10 GiB` free physical RAM and `VmGiB + 12 GiB` available commit — e.g., `26/28 GiB` for a 16 GiB VM, `42/44 GiB` for a 32 GiB VM).
 - **GPU**: **NVIDIA Vulkan-capable GPU** (verified on **NVIDIA GeForce RTX 5060 Ti**, PCI `10DE:2D04`, via Thunderbolt 4 eGPU).
   - *Known Hardware Limitation*: **AMD Radeon 8060S** (RDNA 3.5 integrated GPU) exhibits repeated Windows `WATCHDOG 0x141` / `VK_ERROR_DEVICE_LOST` crashes (tracked upstream in `steelbrain/reims-vgpu#309`). Software rendering (Lavapipe) is usable only for emergency recovery.
 - **Build Tools (Fresh Machine)**:

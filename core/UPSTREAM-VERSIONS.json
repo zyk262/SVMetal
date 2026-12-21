@@ -1,5 +1,5 @@
 {
-  "svmetal_core_version": "0.8.2",
+  "svmetal_core_version": "0.8.2-alpha.2",
   "svmetal_manager_version": "0.2.4",
   "updated": "2026-12-21",
   "upstream": {
@@ -33,9 +33,11 @@
     "metal2vulkan": {
       "repository": "https://github.com/steelbrain/metal2vulkan",
       "branch": "development",
-      "baseline_commit_used_in_v082_dll": "1d75f200",
+      "pinned_commit_for_reims": "1d75f200c12d139ebdf0ed71e0e1db5debbe4f61",
+      "baseline_commit_used_in_v082_dll": "1d75f200c12d139ebdf0ed71e0e1db5debbe4f61",
       "latest_audited_commit": "2868a1c5a469ece9941a7c93ea940999e08739cd",
       "license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
+      "patches_for_reims_pinned": [],
       "patches_for_latest_upstream": [
         {
           "path": "core/patches/metal2vulkan/0001-d3d11-import-label.patch",

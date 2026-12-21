@@ -1,11 +1,13 @@
 param([ValidateSet('Check','Enum','Validate','Clock','Replay','Surface','WSI','Firmware','Guest')][string]$Mode='Check',[switch]$Verify,[switch]$Quiet)
 $ErrorActionPreference='Stop'
-$ps="$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe"
-$log="$PSScriptRoot\permission-$Mode.log"
+$ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$log = Join-Path $PSScriptRoot "permission-$Mode.log"
 try {
- if([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Administrator privileges still enabled. Stopped.'}
-$ErrorActionPreference='Stop'
-Add-Type -TypeDefinition @'
+ $currentId = [Security.Principal.WindowsIdentity]::GetCurrent()
+ if([Security.Principal.WindowsPrincipal]::new($currentId).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Administrator privileges still enabled. Stopped.'}
+ $expectedSid = $currentId.User.Value
+ if(-not ('Token073' -as [type])){
+ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class Token073 {
@@ -38,7 +40,7 @@ public static class Token073 {
    var b=Marshal.AllocHGlobal(1024);
    try {
     var id=new System.Security.Principal.WindowsIdentity(token);
-    string s=p.ProcessName+" "+pid+" "+id.User+" admin="+new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+    string s=p.ProcessName+" "+pid+" "+id.User.Value+" admin="+new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
     foreach(int k in new int[]{18,20,25}){
      if(!GetTokenInformation(token,k,b,k==25?1024:4,out used))throw new System.ComponentModel.Win32Exception();
      s+=" "+k+"="+(k==25?new System.Security.Principal.SecurityIdentifier(Marshal.ReadIntPtr(b)).Value:Marshal.ReadInt32(b).ToString());
@@ -49,6 +51,7 @@ public static class Token073 {
  }
 }
 '@
+ }
 
  if(!$Verify){
   [Token073]::Lower()
@@ -61,8 +64,13 @@ public static class Token073 {
  Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -Force
  $identity=[Token073]::Info($PID)
  "$(Get-Date -Format o) $identity"|Tee-Object -FilePath $log -Append
- if($identity -notmatch '-1001 admin=False .*25=S-1-16-8192$'){throw 'Unexpected identity or integrity. Stopped.'}
- & "$PSScriptRoot\Start-NVIDIA.ps1" -Mode $Mode |Tee-Object -FilePath $log -Append
+ # Dynamically verify current Windows account SID (works for any RID, Microsoft Account S-1-12-1-*, or Domain SID),
+ # non-admin token (admin=False), never TokenElevationTypeFull (18=(1|3)), and Medium Mandatory Integrity Level (25=S-1-16-8192).
+ $escapedSid = [regex]::Escape($expectedSid)
+ if($identity -notmatch " $escapedSid admin=False 18=(1|3) 20=(0|1) 25=S-1-16-8192$"){
+  throw "Unexpected identity or integrity ($identity). Expected SID=$expectedSid, admin=False, 18=(1|3), 25=S-1-16-8192. Stopped."
+ }
+ & (Join-Path $PSScriptRoot 'Start-NVIDIA.ps1') -Mode $Mode |Tee-Object -FilePath $log -Append
  "DONE $Mode $(Get-Date -Format o)"|Tee-Object -FilePath $log -Append
  if(!$Quiet){Read-Host 'Press Enter to close'}
  exit 0

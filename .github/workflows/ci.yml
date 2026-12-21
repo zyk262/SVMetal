@@ -1,0 +1,199 @@
+name: SVMetal CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: svmetal-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-privacy:
+    name: Lint, Privacy & Guest Agent Checks
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Privacy, secret, forbidden-file & PS 5.1 UTF-8 BOM audit
+        shell: pwsh
+        run: python -X utf8 scripts/Audit-PublicRelease.py
+
+      - name: PowerShell 5.1 AST syntax check (all .ps1 files)
+        shell: powershell
+        run: |
+          $errCount = 0
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $tokens = $null; $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errs)
+            if ($errs.Count -gt 0) {
+              foreach ($e in $errs) { Write-Error "AST ERROR $($_.FullName):$($e.Extent.StartLineNumber): $($e.Message)" }
+              $errCount += $errs.Count
+            }
+          }
+          if ($errCount -ne 0) { exit 1 }
+          Write-Output "PowerShell 5.1 AST syntax check PASS (0 errors)."
+
+      - name: Python bytecode syntax check (all .py files)
+        shell: pwsh
+        run: |
+          python -X utf8 -c "import pathlib, py_compile; files=sorted(pathlib.Path('.').rglob('*.py')); [py_compile.compile(str(f), doraise=True) for f in files]; print(f'py_compile PASS ({len(files)} files)')"
+
+      - name: macOS Guest Agent Perl & Bash syntax + self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in $(find manager/guest-agent core/tools-iso/payload -name '*.pl' | sort); do
+            echo "Checking Perl syntax: $f"
+            perl -c "$f"
+          done
+          for f in $(find manager/guest-agent core/tools-iso/payload -name '*.sh' | sort); do
+            echo "Checking Bash syntax: $f"
+            bash -n "$f"
+          done
+          perl manager/guest-agent/svguest-agent.pl --self-test
+
+  core-tests-and-iso:
+    name: Core Regression Tests, Tools ISO & Setup Behavior
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Core v0.8.2 stability, PID-reuse, OSK-redaction & disk-lock suite (12/12)
+        shell: powershell
+        run: python -X utf8 core/tests/test_v082_stability_guard.py
+
+      - name: Run SVTransfer host drag-and-drop protocol E2E suite (CI headless mode)
+        shell: powershell
+        run: python -X utf8 core/tests/test_svtransfer_e2e.py --ci --headless
+
+      - name: Build & verify read-only macOS Companion Tools ISO (ECMA-119 + Joliet + SHA-256 + LF)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File core\tools-iso\Build-ToolsIso.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 core/tools-iso/verify_iso.py core/tools-iso/svmetal-tools-v082.iso
+
+      - name: Verify Setup-SVMetal.ps1 -CheckOnly fails cleanly (exit 2) without GPU & passes with -AllowNoGpu
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-SVMetal.ps1 -CheckOnly
+          $rcNoGpu = $LASTEXITCODE
+          Write-Output "CheckOnly without GPU exit code: $rcNoGpu"
+          if ($rcNoGpu -ne 2) { throw "Expected exit code 2 when NVIDIA GPU/ICD missing, got $rcNoGpu" }
+
+          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-SVMetal.ps1 -CheckOnly -AllowNoGpu
+          if ($LASTEXITCODE -ne 0) { throw "Expected exit code 0 with -AllowNoGpu, got $LASTEXITCODE" }
+
+      - name: Verify non-ASCII & space path compatibility (Tools ISO + Setup CheckOnly)
+        shell: powershell
+        run: |
+          $uniLeaf = ([string]([char]0x5E72) + [char]0x51C0 + " " + [char]0x6D4B + [char]0x8BD5 + " " + [char]0x8DEF + [char]0x5F84)
+          $uniRoot = Join-Path (Join-Path $env:RUNNER_TEMP $uniLeaf) "SVMetal"
+          New-Item -ItemType Directory -Path $uniRoot -Force | Out-Null
+          Copy-Item -Path scripts, core, manager -Destination $uniRoot -Recurse -Force
+          & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $uniRoot "scripts\Setup-SVMetal.ps1") -CheckOnly -AllowNoGpu
+          if ($LASTEXITCODE -ne 0) { throw "Unicode/space path Setup -CheckOnly -AllowNoGpu failed ($LASTEXITCODE)" }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $uniRoot "core\tools-iso\Build-ToolsIso.ps1")
+          if ($LASTEXITCODE -ne 0) { throw "Unicode/space path Build-ToolsIso failed ($LASTEXITCODE)" }
+          python -X utf8 (Join-Path $uniRoot "core\tools-iso\verify_iso.py") (Join-Path $uniRoot "core\tools-iso\svmetal-tools-v082.iso")
+
+  manager-build-and-self-test:
+    name: Manager Windows Build, Hub Self-Test & Release Checksums
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build SVMetal Manager v0.2.4 (Roslyn .NET Framework 4.8 x64)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File manager\source\Build-Manager.ps1 -Version 0.2.4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "manager\releases\v0.2.4\SVMetalManager.exe"
+          $exp = (Get-Content "manager\releases\v0.2.4\SVMetalManager.exe.sha256").Split(' ')[0].ToLower()
+          $act = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLower()
+          if ($act -ne $exp) { throw "SHA-256 sidecar mismatch: $act != $exp" }
+          Write-Output "Manager SHA-256 verified: $act"
+
+      - name: Run Manager --hub-self-test (Auth, Whitelist, Full OTA Bundle, OSK Redaction, PID Guard)
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath ".\manager\releases\v0.2.4\SVMetalManager.exe" -ArgumentList "--hub-self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Manager --hub-self-test failed ($($p.ExitCode))" }
+          Get-Content -Raw ".\manager\tests\hub-self-test-report-v0.2.4.json"
+
+      - name: Verify candidate release asset packaging & SHA256SUMS.txt
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File core\tools-iso\Build-ToolsIso.ps1
+          $out = Join-Path $env:RUNNER_TEMP "release-verify"
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          Compress-Archive -Path manager\releases\v0.2.4\SVMetalManager.exe, manager\releases\v0.2.4\SVMetalManager.exe.sha256, manager\adapters, manager\assets, manager\configs\manager.example.json, manager\guest-agent, manager\LICENSE, NOTICE, LEGAL-MACOS.md -DestinationPath "$out\SVMetalManager-v0.2.4-win-x64.zip" -Force
+          Compress-Archive -Path core\scripts, core\patches, core\config, core\services, core\tests, core\UPSTREAM-VERSIONS.json, scripts\Setup-SVMetal.ps1, scripts\Audit-PublicRelease.py, LICENSE, NOTICE, THIRD_PARTY_LICENSES.md, LEGAL-MACOS.md -DestinationPath "$out\SVMetal-Core-v0.8.2-alpha.2-scripts-and-patches.zip" -Force
+          Copy-Item core\tools-iso\svmetal-tools-v082.iso "$out\svmetal-tools-v082.iso"
+          $lines = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower())  $($_.Name)"
+          }
+          [System.IO.File]::WriteAllText("$out\SHA256SUMS.txt", (($lines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+          Get-Content "$out\SHA256SUMS.txt"
+
+  upstream-patch-stack-and-core-build:
+    name: Upstream Patch Stack & Reims Core Build Verification
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Verify stacked upstream patches sequentially (reims-vgpu & metal2vulkan)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File core\scripts\Build-SVMetalCore.ps1 -VerifyPatchesOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Rust toolchain (matches reims-vgpu rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly-2026-11-03
+
+      - name: Cache Cargo registry & git index
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-reims-v082-${{ hashFiles('core/UPSTREAM-VERSIONS.json', 'core/patches/**') }}
+
+      - name: Full reproducible Core build (reims_vgpu_c.dll wired to pinned local metal2vulkan)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File core\scripts\Build-SVMetalCore.ps1 -SkipQemuSync -Jobs 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content -Raw core\work\build-provenance.json

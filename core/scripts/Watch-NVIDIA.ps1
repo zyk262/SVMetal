@@ -1,16 +1,27 @@
 param([int]$Parent)
 $ErrorActionPreference='Stop'
-$x=Join-Path (Split-Path $PSScriptRoot -Parent) 'work'
-$dir="$env:windir\LiveKernelReports\WATCHDOG"
-. "$PSScriptRoot\Ti.ps1"
-$begin=Get-Date
-$log="$x\guard-$(Get-Date -Format yyyyMMdd-HHmmss).txt"
-$monoWatch=[System.Diagnostics.Stopwatch]::StartNew()
-$maxDurationSec=24*3600
-$faultIds=@(4101,17,18,19,20,41,1001,14,1,46,47,129,153,6008)
+$x = Join-Path (Split-Path $PSScriptRoot -Parent) 'work'
+if (!(Test-Path -LiteralPath $x)) { New-Item -ItemType Directory -Path $x -Force | Out-Null }
+$dir = Join-Path $env:SystemRoot 'LiveKernelReports\WATCHDOG'
+. (Join-Path $PSScriptRoot 'Ti.ps1')
+$begin = Get-Date
+$log = Join-Path $x ("guard-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$monoWatch = [System.Diagnostics.Stopwatch]::StartNew()
+$maxDurationSec = 24 * 3600
+$faultIds = @(4101,17,18,19,20,41,1001,14,1,46,47,129,153,6008)
+$watchSession = [Guid]::NewGuid().ToString('N').Substring(0, 12)
+$watchStartTicks = [int64]0
+try {
+ $watchStartTicks = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
+} catch {
+ $watchStartTicks = [DateTime]::UtcNow.ToFileTimeUtc()
+}
 
-function Write-GuardAlive([string]$Path, [int]$ProcId, [string]$LogPath) {
- $bytes = [System.Text.Encoding]::ASCII.GetBytes("$ProcId`r`n")
+function Write-GuardAlive([string]$Path, [int]$ProcId, [string]$LogPath, [int64]$StartTicks = 0, [string]$SessionId = '') {
+ $content = "$ProcId`r`n"
+ if ($StartTicks -gt 0) { $content += "start_ticks=$StartTicks`r`n" }
+ if ($SessionId) { $content += "session=$SessionId`r`n" }
+ $bytes = [System.Text.Encoding]::ASCII.GetBytes($content)
  for ($attempt = 1; $attempt -le 8; $attempt++) {
   try {
    $fs = [System.IO.FileStream]::new(
@@ -84,30 +95,32 @@ function Read-IncrementalEvents([string]$Channel, [ref]$CursorRef) {
 
 try{
  if(-not [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'WATCHDOG needs a separate admin console.'}
- if(Test-Path "$x\STOP.txt"){throw 'STOP already latched'}
- $base=@(Get-ChildItem -LiteralPath $dir -Filter *.dmp)
+ if(Test-Path -LiteralPath (Join-Path $x 'STOP.txt')){throw 'STOP already latched'}
+ $base = if (Test-Path -LiteralPath $dir) { @(Get-ChildItem -LiteralPath $dir -Filter *.dmp -ErrorAction SilentlyContinue) } else { @() }
  $base|Select-Object Name,Length,LastWriteTime|Out-File $log
  $seen=@{};foreach($f in $base){$seen[$f.Name]=$f.LastWriteTimeUtc.Ticks}
 
  # Initialize strictly monotonic EventRecordID cursors per channel (immune to wall-clock adjustments, O(delta) cost)
  $sysCursor = Get-LatestEventRecordId 'System'
  $appCursor = Get-LatestEventRecordId 'Application'
- "SV082 incremental event cursors: System=$sysCursor Application=$appCursor"|Out-File $log -Append
+ "SV082 incremental event cursors: System=$sysCursor Application=$appCursor session=$watchSession start_ticks=$watchStartTicks"|Out-File $log -Append
  $nextScanMono = 0.0
- "Monitoring from $begin (SV082 incremental cursor mode, 24h cap). Ctrl+C after VM exit."
+ "Monitoring from $begin (SV082 incremental cursor mode, PID=$PID, session=$watchSession, 24h cap). Ctrl+C after VM exit."
 
  while($monoWatch.Elapsed.TotalSeconds -lt $maxDurationSec){
   if($Parent -and !(Get-Process -Id $Parent -ErrorAction Ignore)){break}
-  foreach($f in Get-ChildItem -LiteralPath $dir -Filter *.dmp){
-   if(!$seen.ContainsKey($f.Name) -or $seen[$f.Name] -ne $f.LastWriteTimeUtc.Ticks){
-    "WATCHDOG $($f.Name) $($f.LastWriteTime)"|Tee-Object -FilePath "$x\STOP.txt"|Out-File $log -Append
-    return
+  if (Test-Path -LiteralPath $dir) {
+   foreach($f in Get-ChildItem -LiteralPath $dir -Filter *.dmp -ErrorAction SilentlyContinue){
+    if(!$seen.ContainsKey($f.Name) -or $seen[$f.Name] -ne $f.LastWriteTimeUtc.Ticks){
+     "WATCHDOG $($f.Name) $($f.LastWriteTime)"|Tee-Object -FilePath (Join-Path $x 'STOP.txt')|Out-File $log -Append
+     return
+    }
    }
   }
-  if(Test-Path "$x\STOP.txt"){break}
+  if(Test-Path -LiteralPath (Join-Path $x 'STOP.txt')){break}
 
   # Refresh heartbeat before event/GPU poll so wake bursts stay well inside 15s monotonic tolerance
-  [void](Write-GuardAlive "$x\guard.alive" $PID $log)
+  [void](Write-GuardAlive (Join-Path $x 'guard.alive') $PID $log $watchStartTicks $watchSession)
 
   $nowMono = $monoWatch.Elapsed.TotalSeconds
   if($nowMono -ge $nextScanMono){
@@ -115,7 +128,7 @@ try{
    if($sysBatch.Count -gt 0){
     $critical = @($sysBatch | Where-Object { $_.ProviderName -in @('nvlddmkm','Microsoft-Windows-WHEA-Logger') })
     if($critical.Count -gt 0){
-     "Driver or WHEA event see $log"|Set-Content "$x\STOP.txt"
+     "Driver or WHEA event see $log"|Set-Content (Join-Path $x 'STOP.txt')
      $critical|Format-List TimeCreated,RecordId,ProviderName,Id,Message|Out-File $log -Append
      return
     }
@@ -127,7 +140,7 @@ try{
      )
     })
     if($sysFaults.Count -gt 0){
-     "Event System $($sysFaults[0].Id) see $log"|Set-Content "$x\STOP.txt"
+     "Event System $($sysFaults[0].Id) see $log"|Set-Content (Join-Path $x 'STOP.txt')
      $sysFaults|Format-List TimeCreated,RecordId,ProviderName,Id,Message|Out-File $log -Append
      return
     }
@@ -143,7 +156,7 @@ try{
      )
     })
     if($appFaults.Count -gt 0){
-     "Event Application $($appFaults[0].Id) see $log"|Set-Content "$x\STOP.txt"
+     "Event Application $($appFaults[0].Id) see $log"|Set-Content (Join-Path $x 'STOP.txt')
      $appFaults|Format-List TimeCreated,RecordId,ProviderName,Id,Message|Out-File $log -Append
      return
     }
@@ -155,9 +168,9 @@ try{
    $sample=Read-TiSample
    [void](Write-GuardCsv "$log.csv" $sample $log)
    Test-TiLimits $sample
-  }catch{"NV STOP $_"|Set-Content "$x\STOP.txt";throw}
+  }catch{"NV STOP $_"|Set-Content (Join-Path $x 'STOP.txt');throw}
 
-  [void](Write-GuardAlive "$x\guard.alive" $PID $log)
+  [void](Write-GuardAlive (Join-Path $x 'guard.alive') $PID $log $watchStartTicks $watchSession)
   Start-Sleep -Milliseconds 750
  }
 }catch{
