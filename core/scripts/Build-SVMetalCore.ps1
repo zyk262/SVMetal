@@ -38,7 +38,7 @@ function Invoke-Git([string[]]$GitArgs, [switch]$AllowFail) {
 function Sync-Repo([string]$Url, [string]$Commit, [string]$DestDir) {
   if (!(Test-Path -LiteralPath (Join-Path $DestDir '.git'))) {
     New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
-    Write-Output "Initializing shallow repo $Url @ $Commit -> $DestDir"
+    Write-Host "Initializing shallow repo $Url @ $Commit -> $DestDir"
     [void](Invoke-Git @('-C', $DestDir, 'init', '-q'))
     [void](Invoke-Git @('-C', $DestDir, 'remote', 'add', 'origin', $Url))
     [void](Invoke-Git @('-C', $DestDir, 'config', 'core.autocrlf', 'false'))
@@ -63,7 +63,7 @@ function Sync-Repo([string]$Url, [string]$Commit, [string]$DestDir) {
   [void](Invoke-Git @('-C', $DestDir, 'clean', '-fdx'))
   $actual = (& git -C $DestDir rev-parse HEAD).Trim()
   if ($actual -notlike "$Commit*") { throw "Commit mismatch in ${DestDir}: expected $Commit, got $actual" }
-  Write-Output "Pinned $DestDir @ $actual"
+  Write-Host "Pinned $DestDir @ $actual"
   return $actual
 }
 
@@ -95,7 +95,7 @@ function Apply-PatchStack([string]$RepoDir, $PatchEntries, [switch]$IsolatedVeri
         $revRc = $LASTEXITCODE
         $ErrorActionPreference = $prevEap
         if ($revRc -eq 0) {
-          Write-Output "Patch SKIP (already merged upstream $pr): $rel [$shaShort]"
+          Write-Host "Patch SKIP (already merged upstream $pr): $rel [$shaShort]"
           $appliedRecords += [ordered]@{ path = $rel; sha256 = $shaFull; status = 'skipped_already_upstream' }
           continue
         }
@@ -105,10 +105,10 @@ function Apply-PatchStack([string]$RepoDir, $PatchEntries, [switch]$IsolatedVeri
       # Apply onto the working tree so subsequent stacked patches (e.g., 0003 on top of 0001) are validated against real state!
       [void](Invoke-Git @('-C', $targetDir, 'apply', '--ignore-whitespace', $full))
       if ($IsolatedVerifyOnly) {
-        Write-Output "Patch STACK-VERIFIED: $rel [$shaShort]"
+        Write-Host "Patch STACK-VERIFIED: $rel [$shaShort]"
         $appliedRecords += [ordered]@{ path = $rel; sha256 = $shaFull; status = 'verified_in_stack' }
       } else {
-        Write-Output "Patch APPLIED: $rel [$shaShort]"
+        Write-Host "Patch APPLIED: $rel [$shaShort]"
         $appliedRecords += [ordered]@{ path = $rel; sha256 = $shaFull; status = 'applied' }
       }
     }
@@ -150,14 +150,16 @@ if (-not (Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
   throw 'Rust toolchain (cargo.exe) is required to build reims_vgpu_c.dll. Install via https://rustup.rs/'
 }
 
-$m2vTomlPath = ($m2vDir -replace '\\', '/')
+$m2vCrateDir    = ((Join-Path $m2vDir 'crates\metal2vulkan') -replace '\\', '/')
+$m2vRuntimeDir  = ((Join-Path $m2vDir 'crates\metal2vulkan-runtime') -replace '\\', '/')
 $cargoPatchToml = Join-Path $BuildRoot 'svmetal-cargo-patch.toml'
 $patchCfgContent = @"
 [patch."https://github.com/steelbrain/metal2vulkan"]
-metal2vulkan = { path = "$m2vTomlPath" }
+metal2vulkan = { path = "$m2vCrateDir" }
+metal2vulkan-runtime = { path = "$m2vRuntimeDir" }
 "@
 [System.IO.File]::WriteAllText($cargoPatchToml, $patchCfgContent, [System.Text.UTF8Encoding]::new($false))
-Write-Output "Wired local pinned metal2vulkan ($m2vHead) into Cargo via $cargoPatchToml"
+Write-Output "Wired local pinned metal2vulkan ($m2vHead) crates into Cargo via $cargoPatchToml"
 
 Write-Output "Building reims-vgpu-c (release, -j $Jobs)..."
 # Prefer matching VS CMake discovered via vswhere or standard paths so sdl3-sys never picks a mismatched generator
@@ -182,8 +184,12 @@ $rustcVer = (& rustc --version 2>$null)
 $cargoVer = (& cargo --version 2>$null)
 Push-Location -LiteralPath $reimsDir
 try {
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
   & cargo build --config $cargoPatchToml -j $Jobs --release -p reims-vgpu-c
-  if ($LASTEXITCODE -ne 0) { throw "cargo build -p reims-vgpu-c failed ($LASTEXITCODE)" }
+  $cargoRc = $LASTEXITCODE
+  $ErrorActionPreference = $prevEap
+  if ($cargoRc -ne 0) { throw "cargo build -p reims-vgpu-c failed ($cargoRc)" }
 } finally {
   Pop-Location
 }

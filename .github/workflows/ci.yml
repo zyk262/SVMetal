@@ -2,10 +2,14 @@ name: SVMetal CI
 
 on:
   push:
-    branches: [ main, "release/**" ]
+    branches: [ main ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+concurrency:
+  group: svmetal-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -102,7 +106,8 @@ jobs:
       - name: Verify non-ASCII & space path compatibility (Tools ISO + Setup CheckOnly)
         shell: powershell
         run: |
-          $uniRoot = Join-Path $env:RUNNER_TEMP "干净 测试 路径\SVMetal"
+          $uniLeaf = ([string]([char]0x5E72) + [char]0x51C0 + " " + [char]0x6D4B + [char]0x8BD5 + " " + [char]0x8DEF + [char]0x5F84)
+          $uniRoot = Join-Path (Join-Path $env:RUNNER_TEMP $uniLeaf) "SVMetal"
           New-Item -ItemType Directory -Path $uniRoot -Force | Out-Null
           Copy-Item -Path scripts, core, manager -Destination $uniRoot -Recurse -Force
           & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $uniRoot "scripts\Setup-SVMetal.ps1") -CheckOnly -AllowNoGpu
@@ -164,8 +169,10 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File core\scripts\Build-SVMetalCore.ps1 -VerifyPatchesOnly
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install Rust nightly toolchain
-        uses: dtolnay/rust-toolchain@nightly
+      - name: Install Rust toolchain (matches reims-vgpu rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-03
 
       - name: Cache Cargo registry & git index
         uses: actions/cache@v4
