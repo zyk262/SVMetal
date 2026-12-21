@@ -265,20 +265,38 @@ namespace SVMetalManager.Services
 
         private static void StartLauncherProcess(string tiOutputPath, string mode, bool quiet)
         {
-            // Prefer launching PowerShell directly with Standard-NVIDIA.ps1 (Unicode/spaces/non-C drive safe),
-            // falling back to NVIDIA-Mode.cmd if Standard-NVIDIA.ps1 is absent.
+            // Always launch QEMU/Reims through runas.exe /trustlevel:0x20000 (Medium Integrity non-admin SAFER token)
+            // using PowerShell -EncodedCommand so paths with spaces, Chinese characters, or non-C drives never break quoting,
+            // and so launching even from an elevated Windows session cleanly drops Administrator privileges.
             string stdPs1 = Path.Combine(tiOutputPath, "Standard-NVIDIA.ps1");
+            string sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            string runasExe = Path.Combine(sysDir, "runas.exe");
             if (File.Exists(stdPs1))
             {
-                string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-                string qArg = quiet ? " -Quiet" : "";
-                var psi = new ProcessStartInfo(ps, $"-NoProfile -ExecutionPolicy Bypass -File \"{stdPs1}\" -Mode {mode}{qArg}")
+                string ps = Path.Combine(sysDir, @"WindowsPowerShell\v1.0\powershell.exe");
+                string escapedPath = stdPs1.Replace("'", "''");
+                // Always pass -Quiet when launched from GUI (no hidden Read-Host prompt hang)
+                string psCmd = $"& '{escapedPath}' -Mode {mode} -Quiet";
+                string b64 = Convert.ToBase64String(Encoding.Unicode.GetBytes(psCmd));
+                string vis = quiet ? "-WindowStyle Hidden " : "";
+                if (File.Exists(runasExe))
+                {
+                    var psi = new ProcessStartInfo(runasExe, $"/trustlevel:0x20000 \"{ps} -NoProfile {vis}-ExecutionPolicy Bypass -EncodedCommand {b64}\"")
+                    {
+                        WorkingDirectory = tiOutputPath,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    Process.Start(psi);
+                    return;
+                }
+                var psiDirect = new ProcessStartInfo(ps, $"-NoProfile {vis}-ExecutionPolicy Bypass -EncodedCommand {b64}")
                 {
                     WorkingDirectory = tiOutputPath,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
-                Process.Start(psi);
+                Process.Start(psiDirect);
                 return;
             }
             string nvCmd = Path.Combine(tiOutputPath, "NVIDIA-Mode.cmd");
