@@ -1,0 +1,372 @@
+diff --git a/crates/reims-vgpu-window/features.md b/crates/reims-vgpu-window/features.md
+index 21b72ce..86137c3 100644
+--- a/crates/reims-vgpu-window/features.md
++++ b/crates/reims-vgpu-window/features.md
+@@ -872,13 +872,20 @@ runtime's own device. The switches above apply, and `resolution=` too.
+   `test: native::linux::connectors::a_screen_takes_the_rates_of_the_one_connector_listing_its_mode`,
+   `test: native::linux::connectors::two_connectors_listing_the_mode_or_none_give_no_rates`,
+   `manual` (a borderless boot on Wayland on a screen of two rates)
+-- On a Windows host a borderless window is SDL's full screen, and it tells
+-  the shell so (`ITaskbarList2::MarkFullscreenWindow`) from when it shows
+-  until it hides at the display's end: a taskbar set to hide itself stays
+-  down while the window is active, with the pointer at the screen's bottom
+-  edge too. Where Windows refuses the mark, that is logged and the window
+-  opens as before. `manual` (a Windows host with the taskbar set to hide
+-  itself)
++- On a Windows host a borderless or full-screen window is SDL's full screen,
++  and it tells the shell so (`ITaskbarList2::MarkFullscreenWindow`) while full
++  screen, taking the mark away when leaving full screen or hiding at the
++  display's end: a taskbar set to hide itself stays down while the window is
++  active, with the pointer at the screen's bottom edge too. Where Windows
++  refuses the mark, that is logged and the window opens as before. Each window
++  adds a `Full Screen` item to its Win32 system menu (checked while full
++  screen) so the person can enter or leave full screen at run time without
++  stealing any keyboard shortcut from the guest; entering or leaving full
++  screen updates the shell mark, the offered screen rates and the layout.
++  `test: native::windows::the_system_menu_has_a_full_screen_item_whose_check_follows_state`,
++  `test: native::windows::the_fullscreen_syscommand_matches_with_windows_low_nibble_mask`,
++  `manual` (a Windows host with the taskbar set to hide itself: toggle Full
++  Screen from the system menu and return to windowed)
+ - The host's screens are SDL's: the primary first, then top to bottom and
+   left to right, each at its scale (fractional ones included) and the
+   refresh rate it is set to (its current mode's, as above); a change of
+diff --git a/crates/reims-vgpu-window/src/native/macos/sdl.rs b/crates/reims-vgpu-window/src/native/macos/sdl.rs
+index 39460d9..492d265 100644
+--- a/crates/reims-vgpu-window/src/native/macos/sdl.rs
++++ b/crates/reims-vgpu-window/src/native/macos/sdl.rs
+@@ -380,6 +380,16 @@ pub(crate) fn filled_screen(shell: &Shell) -> Option<crate::screens::HostScreen>
+     screen_of(shell)
+ }
+ 
++/// Whether `shell`'s window is currently borderless or in macOS full screen.
++pub(crate) fn is_fullscreen(shell: &Shell) -> bool {
++    shell.os.borderless
++        || msg::get("styleMask", || shell.os.ns_window.styleMask())
++            .contains(NSWindowStyleMask::FullScreen)
++}
++
++/// Full-screen transition hook: AppKit manages its own Window menu and full-screen space.
++pub(crate) fn fullscreen_changed(_shell: &mut Shell, _entered: bool) {}
++
+ /// The screens changed: a borderless window fills its screen again, or the main screen while its
+ /// own is gone.
+ pub(crate) fn screens_changed(shell: &mut Shell) {
+diff --git a/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs b/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
+index 6995654..51b208c 100644
+--- a/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
++++ b/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
+@@ -206,6 +206,65 @@ pub(crate) fn modal_loop_started(hwnd: *mut std::ffi::c_void) {
+     });
+ }
+ 
++/// The person chose `Full Screen` in the Win32 system menu of the window whose handle is `hwnd`
++/// (`super::super::windows`, "Full screen to the shell"): posts a toggle onto the UI thread so
++/// `SDL_SetWindowFullscreen` runs after `WM_SYSCOMMAND` returns, with no shell borrowed.
++#[cfg(target_os = "windows")]
++pub(crate) fn fullscreen_menu_clicked(hwnd: *mut std::ffi::c_void) {
++    let mut target = None;
++    shell::try_each_open_mut(|shell| {
++        // SAFETY: SDL's window, open, on the UI thread, which made it.
++        if !shell.closed && unsafe { super::super::windows::handle_of(shell.sdl) } == hwnd {
++            target = Some(shell.window.id());
++        }
++    });
++    if let Some(id) = target {
++        super::ui::post(move || toggle_fullscreen(id));
++    }
++}
++
++/// Toggles SDL full screen on open window `id`, on the UI thread.
++#[cfg(target_os = "windows")]
++fn toggle_fullscreen(id: u64) {
++    shell::with_shell(id, |shell| {
++        if shell.closed {
++            return;
++        }
++        let want = !is_fullscreen(shell);
++        // SAFETY: the window is SDL's, open, on this thread.
++        if !unsafe { SDL_SetWindowFullscreen(shell.sdl, want) } {
++            shell::refused("no full screen", shell.window.title());
++        }
++    });
++}
++
++/// Whether SDL currently has `shell`'s window in full screen.
++pub(crate) fn is_fullscreen(shell: &Shell) -> bool {
++    // SAFETY: the window is SDL's, on this thread.
++    (unsafe { SDL_GetWindowFlags(shell.sdl) } & SDL_WINDOW_FULLSCREEN).0 != 0
++}
++
++/// SDL reported that `shell`'s window entered (`entered = true`) or left full screen: on Windows
++/// syncs the shell's full-screen taskbar mark (`FullScreenMark`) and system menu checkmark.
++pub(crate) fn fullscreen_changed(shell: &mut Shell, entered: bool) {
++    #[cfg(target_os = "windows")]
++    {
++        if entered {
++            if shell.os.full_screen.is_none() {
++                // SAFETY: the window is SDL's, open, on this thread.
++                shell.os.full_screen =
++                    unsafe { super::super::windows::FullScreenMark::of(shell.sdl, shell.window.title()) };
++            }
++        } else {
++            drop(shell.os.full_screen.take());
++        }
++        // SAFETY: the window is SDL's, open, on this thread.
++        unsafe { super::super::windows::sync_fullscreen_menu_item(shell.sdl, entered) };
++    }
++    #[cfg(not(target_os = "windows"))]
++    let _ = (shell, entered);
++}
++
+ /// SDL's sizes on screen `display` (`crate::sdl::units`).
+ fn units_of(display: SDL_DisplayID) -> Units {
+     // SAFETY: SDL's video runs on this thread; the mode is SDL's, read at once.
+@@ -281,6 +340,11 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) ->
+         return None;
+     }
+     set_icon(sdl);
++    #[cfg(target_os = "windows")]
++    // SAFETY: `sdl` is the window just made, on this thread.
++    unsafe {
++        super::super::windows::add_fullscreen_menu_item(sdl, borderless);
++    }
+     let centered = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
+     let driver = video_driver();
+     #[cfg(target_os = "linux")]
+diff --git a/crates/reims-vgpu-window/src/native/windows.rs b/crates/reims-vgpu-window/src/native/windows.rs
+index 105b441..511a757 100644
+--- a/crates/reims-vgpu-window/src/native/windows.rs
++++ b/crates/reims-vgpu-window/src/native/windows.rs
+@@ -50,10 +50,13 @@
+ //!   code: it makes the taskbar list only for a window's progress), and a taskbar set to hide
+ //!   itself then comes up over the window when the pointer meets the screen's bottom edge
+ //!   (reported on a Windows 11 host). So the window marks it full screen
+-//!   ([`FullScreenMark`], `ITaskbarList2::MarkFullscreenWindow`) from the moment SDL has made it
+-//!   so until it hides at the display's end: Microsoft's documentation of the call says the
+-//!   taskbar then goes to the bottom of the z-order while the window is active, and that taking
+-//!   the mark away leaves the window to the shell's own detection.
++//!   ([`FullScreenMark`], `ITaskbarList2::MarkFullscreenWindow`) whenever SDL has it full screen,
++//!   taking the mark away on leaving full screen or hiding at the display's end: Microsoft's
++//!   documentation of the call says the taskbar then goes to the bottom of the z-order while the
++//!   window is active, and that taking the mark away leaves the window to the shell's own
++//!   detection. Each window also adds a `Full Screen` item (`SC_FULLSCREEN`) to its Win32 system
++//!   menu (`GetSystemMenu` / `AppendMenuW`), checked while full screen, so a person can enter or
++//!   leave full screen at run time without stealing any keyboard shortcut from the guest.
+ //! - **Modal loops.** Moving or sizing the window, or opening its system menu, runs a modal loop
+ //!   of Windows' inside the window's message (`WM_ENTERSIZEMOVE`, `WM_ENTERMENULOOP`), which holds
+ //!   the UI thread until the loop ends. SDL lifts the keys it holds as the loop starts
+@@ -114,10 +117,11 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+ use windows_sys::Win32::UI::Input::Ime::{ImmAssociateContextEx, ImmGetContext, ImmReleaseContext};
+ use windows_sys::Win32::UI::Shell::TaskbarList;
+ use windows_sys::Win32::UI::WindowsAndMessaging::{
+-    CallNextHookEx, GetWindowInfo, HCBT_ACTIVATE, HCBT_DESTROYWND, IDCANCEL, IDOK, MB_DEFBUTTON2,
+-    MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MSG as WinMsg, MessageBoxW, PostMessageW,
+-    SetDlgItemTextW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WINDOWINFO, WM_COMMAND,
+-    WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_SIZING,
++    AppendMenuW, CallNextHookEx, CheckMenuItem, GetSystemMenu, GetWindowInfo, HCBT_ACTIVATE,
++    HCBT_DESTROYWND, IDCANCEL, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND,
++    MF_BYCOMMAND, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG as WinMsg, MessageBoxW,
++    PostMessageW, SetDlgItemTextW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WINDOWINFO,
++    WM_COMMAND, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_SIZING, WM_SYSCOMMAND,
+ };
+ use windows_sys::core::{BOOL, GUID, HRESULT};
+ 
+@@ -271,6 +275,9 @@ unsafe extern "C" fn message_hook(_userdata: *mut c_void, msg: *mut MSG) -> bool
+     if starts_modal_loop(msg.message) {
+         super::sdl_thread::sdl::modal_loop_started(msg.hwnd);
+     }
++    if is_fullscreen_syscommand(msg.message, msg.wParam) {
++        super::sdl_thread::sdl::fullscreen_menu_clicked(msg.hwnd);
++    }
+     if msg.message == WM_SIZING {
+         // SAFETY: a `WM_SIZING` of Windows' sizing loop, whose `lParam` is its rectangle.
+         unsafe { shape_drag(msg) };
+@@ -278,6 +285,81 @@ unsafe extern "C" fn message_hook(_userdata: *mut c_void, msg: *mut MSG) -> bool
+     true
+ }
+ 
++/// Application-defined Win32 system menu command ID for toggling full screen: `< 0xF000` with the
++/// low four bits clear per Microsoft's `WM_SYSCOMMAND` contract.
++const SC_FULLSCREEN: usize = 0x0100;
++
++/// Whether window message `message` with `wparam` is our system menu's `Full Screen` command,
++/// masking the low four bits Windows reserves on `WM_SYSCOMMAND`.
++fn is_fullscreen_syscommand(message: u32, wparam: WPARAM) -> bool {
++    message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_FULLSCREEN
++}
++
++/// Adds a `Full Screen` toggle item to SDL's window `window`'s Win32 system menu, checked when
++/// `full_screen` is true (the module doc, "Full screen to the shell").
++///
++/// # Safety
++///
++/// On the UI thread, which made `window`, a window SDL has open.
++pub(super) unsafe fn add_fullscreen_menu_item(window: *mut SDL_Window, full_screen: bool) {
++    // SAFETY: the caller's promise.
++    let hwnd = unsafe { handle_of(window) };
++    if !hwnd.is_null() {
++        // SAFETY: the window's handle, on the thread that made it.
++        unsafe { add_fullscreen_menu_item_hwnd(hwnd, full_screen) };
++    }
++}
++
++/// Adds a separator and `Full Screen` command to `hwnd`'s Win32 system menu.
++///
++/// # Safety
++///
++/// On the thread that made `hwnd`, a live window.
++unsafe fn add_fullscreen_menu_item_hwnd(hwnd: HWND, full_screen: bool) {
++    // SAFETY: the caller's promise; `FALSE` returns the modifiable copy of the window's menu.
++    let menu = unsafe { GetSystemMenu(hwnd, FALSE) };
++    if menu.is_null() {
++        return;
++    }
++    let label = wide("&Full Screen");
++    let flags = MF_STRING | if full_screen { MF_CHECKED } else { MF_UNCHECKED };
++    // SAFETY: `menu` is a live HMENU of this window; `label` is NUL-terminated UTF-16.
++    unsafe {
++        AppendMenuW(menu, MF_SEPARATOR, 0, null());
++        AppendMenuW(menu, flags, SC_FULLSCREEN, label.as_ptr());
++    }
++}
++
++/// Updates the checkmark on `window`'s system menu `Full Screen` item to match `full_screen`.
++///
++/// # Safety
++///
++/// On the UI thread, which made `window`, a window SDL has open.
++pub(super) unsafe fn sync_fullscreen_menu_item(window: *mut SDL_Window, full_screen: bool) {
++    // SAFETY: the caller's promise.
++    let hwnd = unsafe { handle_of(window) };
++    if !hwnd.is_null() {
++        // SAFETY: the window's handle, on the thread that made it.
++        unsafe { sync_fullscreen_menu_item_hwnd(hwnd, full_screen) };
++    }
++}
++
++/// Updates the checkmark on `hwnd`'s system menu `Full Screen` item to match `full_screen`.
++///
++/// # Safety
++///
++/// On the thread that made `hwnd`, a live window.
++unsafe fn sync_fullscreen_menu_item_hwnd(hwnd: HWND, full_screen: bool) {
++    // SAFETY: the caller's promise.
++    let menu = unsafe { GetSystemMenu(hwnd, FALSE) };
++    if menu.is_null() {
++        return;
++    }
++    let check = MF_BYCOMMAND | if full_screen { MF_CHECKED } else { MF_UNCHECKED };
++    // SAFETY: `menu` is a live HMENU of this window.
++    unsafe { CheckMenuItem(menu, SC_FULLSCREEN as u32, check) };
++}
++
+ thread_local! {
+     /// The UI thread's windows that keep a shape, by handle, with SDL's sizes on their screen
+     /// ([`keep_shape`]).
+@@ -932,4 +1014,50 @@ mod tests {
+         // SAFETY: the window made above, on this thread.
+         unsafe { DestroyWindow(hwnd) };
+     }
++
++    /// A window's Win32 system menu gets a `Full Screen` item whose checkmark follows its
++    /// full-screen state; the window is never shown.
++    #[test]
++    fn the_system_menu_has_a_full_screen_item_whose_check_follows_state() {
++        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetMenuState};
++        let hwnd = hidden_window();
++        // SAFETY: `hwnd` is a live window of this thread.
++        unsafe { add_fullscreen_menu_item_hwnd(hwnd, false) };
++        // SAFETY: `hwnd` is a live window of this thread.
++        let menu = unsafe { GetSystemMenu(hwnd, FALSE) };
++        assert!(!menu.is_null(), "system menu missing");
++        // SAFETY: `menu` is a live HMENU of `hwnd`.
++        let initial = unsafe { GetMenuState(menu, SC_FULLSCREEN as u32, MF_BYCOMMAND) };
++        assert_ne!(initial, u32::MAX, "Full Screen item was not appended");
++        assert_eq!(initial & MF_CHECKED, 0, "windowed item starts unchecked");
++        // SAFETY: `hwnd` is a live window of this thread.
++        unsafe { sync_fullscreen_menu_item_hwnd(hwnd, true) };
++        // SAFETY: `menu` is a live HMENU of `hwnd`.
++        let checked = unsafe { GetMenuState(menu, SC_FULLSCREEN as u32, MF_BYCOMMAND) };
++        assert_ne!(checked & MF_CHECKED, 0, "full-screen item should be checked");
++        // SAFETY: `hwnd` is a live window of this thread.
++        unsafe { sync_fullscreen_menu_item_hwnd(hwnd, false) };
++        // SAFETY: `menu` is a live HMENU of `hwnd`.
++        let unchecked = unsafe { GetMenuState(menu, SC_FULLSCREEN as u32, MF_BYCOMMAND) };
++        assert_eq!(
++            unchecked & MF_CHECKED,
++            0,
++            "leaving full screen should uncheck item"
++        );
++        // SAFETY: the window made above, on this thread.
++        unsafe { DestroyWindow(hwnd) };
++    }
++
++    /// `SC_FULLSCREEN` matches `WM_SYSCOMMAND` with Windows' low-4-bit mask and ignores other
++    /// messages or system commands.
++    #[test]
++    fn the_fullscreen_syscommand_matches_with_windows_low_nibble_mask() {
++        assert!(is_fullscreen_syscommand(WM_SYSCOMMAND, SC_FULLSCREEN));
++        assert!(is_fullscreen_syscommand(
++            WM_SYSCOMMAND,
++            SC_FULLSCREEN | 0x000F
++        ));
++        assert!(!is_fullscreen_syscommand(WM_SYSCOMMAND, 0xF030));
++        assert!(!is_fullscreen_syscommand(WM_COMMAND, SC_FULLSCREEN));
++    }
+ }
+diff --git a/crates/reims-vgpu-window/src/sdl/shell.rs b/crates/reims-vgpu-window/src/sdl/shell.rs
+index 3c6cde6..cf40aee 100644
+--- a/crates/reims-vgpu-window/src/sdl/shell.rs
++++ b/crates/reims-vgpu-window/src/sdl/shell.rs
+@@ -429,10 +429,20 @@ impl Shell {
+                 }
+                 false
+             }
+-            k if k == SDL_EVENT_WINDOW_MAXIMIZED.0 || k == SDL_EVENT_WINDOW_ENTER_FULLSCREEN.0 => {
++            k if k == SDL_EVENT_WINDOW_MAXIMIZED.0 => {
+                 self.follows_guest = false;
+                 false
+             }
++            k if k == SDL_EVENT_WINDOW_ENTER_FULLSCREEN.0
++                || k == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN.0 =>
++            {
++                let entered = k == SDL_EVENT_WINDOW_ENTER_FULLSCREEN.0;
++                self.follows_guest = false;
++                os::fullscreen_changed(self, entered);
++                self.tell_screen();
++                self.relayout();
++                false
++            }
+             k if shows(k).is_some() => {
+                 self.shown = settled(self.shown, k);
+                 false
+@@ -590,19 +600,20 @@ impl Shell {
+     }
+ 
+     /// Tells the window the host screen it is on now, as its OS places it, where SDL says it moved
+-    /// to another screen (`SDL_EVENT_WINDOW_DISPLAY_CHANGED`) and where the screens change, and
+-    /// a borderless window at its opening too; at no other time. A borderless window is told the
+-    /// screen it fills ([`Window::fills`], [`os::filled_screen`]), whose rates its display
+-    /// offers; a titled one the screen it is on ([`Window::is_on`], [`os::screen_of`]), whose
+-    /// rate alone its display offers. Until SDL first says the window moved, a titled window's
+-    /// display offers the rate of the screen it opens on ([`crate::screens::screen_for_port`]).
+-    /// On Wayland, SDL's answer is the output the compositor last said the window's surface
+-    /// entered (SDL 3.4.18's `Wayland_GetDisplayForWindow`, read from its code).
++    /// to another screen (`SDL_EVENT_WINDOW_DISPLAY_CHANGED`), entered or left full screen, and
++    /// where the screens change, and a borderless window at its opening too; at no other time. A
++    /// full-screen or borderless window is told the screen it fills ([`Window::fills`],
++    /// [`os::filled_screen`]), whose rates its display offers; a windowed one the screen it is on
++    /// ([`Window::is_on`], [`os::screen_of`]), whose rate alone its display offers. Until SDL first
++    /// says the window moved, a titled window's display offers the rate of the screen it opens on
++    /// ([`crate::screens::screen_for_port`]). On Wayland, SDL's answer is the output the
++    /// compositor last said the window's surface entered (SDL 3.4.18's
++    /// `Wayland_GetDisplayForWindow`, read from its code).
+     fn tell_screen(&self) {
+         if self.closed {
+             return;
+         }
+-        if crate::env::settings().borderless {
++        if os::is_fullscreen(self) {
+             self.window.fills(os::filled_screen(self));
+         } else {
+             self.window.is_on(os::screen_of(self));

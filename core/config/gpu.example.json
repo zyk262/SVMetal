@@ -1,0 +1,14 @@
+{
+  "name": "NVIDIA GeForce RTX (configure with core/scripts/Configure-Gpu.ps1)",
+  "uuid": "GPU-00000000-0000-0000-0000-000000000000",
+  "pci_vendor_device": "10de:0000",
+  "nvidia_smi_pci_device_id": "000010DE",
+  "pci_bus_id": "",
+  "expected_pcie_min_gen": 1,
+  "expected_pcie_width": "",
+  "max_temp_c": 72,
+  "max_avg_power_w": 120,
+  "max_inst_power_w": 145,
+  "idle_max_util_pct": 10,
+  "idle_max_power_w": 45
+}

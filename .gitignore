@@ -1,0 +1,66 @@
+# SVMetal — Public Repository .gitignore
+# Strictly prevents committing personal configs, tokens, macOS images, virtual disks,
+# compiled binaries, runtime logs, crash dumps, and machine-specific safety locks.
+
+# Build & staging outputs
+.build/
+bin/
+obj/
+target/
+*.exe
+*.dll
+*.pdb
+*.iso
+*.iso.sha256
+*.rom
+*.fd
+
+# Virtual disks, OS images, firmware NVRAM & backups (NEVER COMMIT)
+*.qcow2
+*.img
+*.dmg
+*.ipsw
+*.vmdk
+*.vhdx
+*.bin
+disks/
+backups/
+snapshots/
+media/
+
+# Local runtime state, logs, dumps, and machine-specific safety locks
+core/work/
+core/shared/
+core/scripts/args.json
+core/scripts/profile.json
+core/scripts/manifest.txt
+core/scripts/permission-*.log
+core/config/gpu.json
+core/tools-iso/.iso-stage/
+manager/releases/
+manager/logs/
+manager/configs/manager.json
+manager/configs/*.token
+*.token
+*.log
+*.dmp
+STOP.txt
+guard.alive
+guard-*.txt
+guard-*.csv
+preflight.csv
+memory.log
+passed-*.txt
+*.svmetal.lock
+
+# Python & IDE caches
+__pycache__/
+*.py[cod]
+.venv/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+.DS_Store

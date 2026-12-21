@@ -1,0 +1,38 @@
+name = "SVMetal-Core-v082"
+profile = "q35-x86_64"
+cpus = ${CPU_CORES}
+memory_mib = ${MEMORY_MIB}
+disk = '${GUEST_DISK_PATH}'
+disk_format = "qcow2"
+stop_timeout_secs = 90
+graphics = "reims-vgpu"
+
+[display]
+resolution = "1280x720"
+borderless = false
+
+[gpu]
+driver_file = '${NVIDIA_VULKAN_ICD}'
+select = "${GPU_PCI_VENDOR_DEVICE}"
+name = "${GPU_NAME}"
+
+[audio]
+enabled = false
+
+[network]
+enabled = false
+mac = "52:54:00:aa:bb:cc"
+
+[logs]
+enabled = true
+level = "info"
+
+[q35]
+opencore = "opencore.qcow2"
+opencore_format = "qcow2"
+firmware_code = "OVMF_CODE.fd"
+firmware_vars = "OVMF_VARS.fd"
+cpu_model = "Skylake-Client-noTSX-IBRS"
+cpu_flags = "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check"
+disk_controller = "nvme"
+disk_port = 3

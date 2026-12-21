@@ -1,0 +1,41 @@
+{
+  "id": "v0.8.2",
+  "displayName": "SVMetal Core v0.8.2 (Long-Run Stability + 120Hz Display + Unified Disk Pool)",
+  "version": "0.8.2",
+  "releaseDate": "2026-12-21",
+  "relativeRoot": "core",
+  "tiOutputRel": "scripts",
+  "tiWorkRel": "work",
+  "toolsIsoRel": "tools-iso\\svmetal-tools-v082.iso",
+  "sharedDirRel": "shared",
+  "transferScriptRel": "services\\transfer\\svtransfer_host.py",
+  "isReadOnlyBaseline": false,
+  "allowLaunch": true,
+  "allowEditConfig": true,
+  "acceptanceStatus": "Host & simulation regression 8/8 PASS; real macOS 2560x1600, audio, clipboard, NAT, drag-drop verified on RTX 5060 Ti; >=2h continuous stability & Logic Pro acceptance pending",
+  "macosVersion": "macOS (user-supplied, licensed installation)",
+  "features": [
+    "Modern Standby (S0ix) host power guard (PowerRequestSystemRequired + PowerRequestExecutionRequired; allows screen-off & lock screen)",
+    "Incremental Windows Event Log cursor polling (EventRecordID > cursor, O(delta) constant cost)",
+    "15s monotonic heartbeat tolerance + live Win32 PID check + FileShare.ReadWrite contention safety",
+    "Fault classification: real hardware STOP/ALERT -> immediate EMERGENCY_HALT; non-hardware monitor faults -> 25s GRACEFUL_ACPI",
+    "Decoupled guest resolution (720p/1080p/1440p/1600p) & 60/120Hz presets with zero-copy unified daily disk pool",
+    "DirectSound >=120ms buffer silence fix, zero-CLT bidirectional clipboard, host-to-guest drag-and-drop (SVTransfer)"
+  ],
+  "capabilities": {
+    "windowScaling": true,
+    "highResolution": true,
+    "highRefresh120": true,
+    "decoupledDisk": true,
+    "guestAgent": true,
+    "clipboard": true,
+    "network": true,
+    "toolsIso": true,
+    "audioSwitch": true,
+    "midi": true,
+    "fileShare": true,
+    "dragDrop": true,
+    "usbPassthrough": true,
+    "dynamicCpuMem": false
+  }
+}

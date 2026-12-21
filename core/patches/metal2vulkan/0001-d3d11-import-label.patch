@@ -1,0 +1,12 @@
+diff --git a/crates/metal2vulkan-runtime/src/tests/d3d11.rs b/crates/metal2vulkan-runtime/src/tests/d3d11.rs
+index d8960c2..afe18ce 100644
+--- a/crates/metal2vulkan-runtime/src/tests/d3d11.rs
++++ b/crates/metal2vulkan-runtime/src/tests/d3d11.rs
+@@ -1347,6 +1347,7 @@ mod on_device {
+         use crate::d3d11::import_query;
+         use crate::hazard::HeapId;
+         use crate::tests::command::on_device::each_device;
++        use crate::tests::labels::Label;
+         use crate::tests::real_size::on_device::{
+             copy_out, differs, library, read, sampled, Cells, Plane, Readers, PICTURES,
+         };

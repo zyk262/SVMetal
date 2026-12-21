@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">x64</Platform>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>SVMetalManager</RootNamespace>
+    <AssemblyName>SVMetalManager</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>7.3</LangVersion>
+    <ApplicationIcon>..\assets\svmetal-manager.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <OutputPath>..\releases\v0.2.0\</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="Models\CoreModels.cs" />
+    <Compile Include="Adapters\ICoreAdapter.cs" />
+    <Compile Include="Adapters\CoreAdapterRegistry.cs" />
+    <Compile Include="Services\JsonHelper.cs" />
+    <Compile Include="Services\ManagerLogger.cs" />
+    <Compile Include="Services\SecurityService.cs" />
+    <Compile Include="Services\GuestHubService.cs" />
+    <Compile Include="Services\CoreAudioProbe.cs" />
+    <Compile Include="Services\TelemetryService.cs" />
+    <Compile Include="Services\VmLifecycleService.cs" />
+    <Compile Include="Services\LogCenterService.cs" />
+    <Compile Include="Services\DiskManagerService.cs" />
+    <Compile Include="Services\NetworkService.cs" />
+    <Compile Include="Services\TransferCenterService.cs" />
+    <Compile Include="UI\ThemeManager.cs" />
+    <Compile Include="UI\SparklineChart.cs" />
+    <Compile Include="UI\UiHelpers.cs" />
+    <Compile Include="UI\TrayService.cs" />
+    <Compile Include="UI\AppController.cs" />
+    <Compile Include="UI\MainWindow.cs" />
+    <Compile Include="UI\Pages\OverviewPage.cs" />
+    <Compile Include="UI\Pages\ConfigPage.cs" />
+    <Compile Include="UI\Pages\GuestEnhancementPage.cs" />
+    <Compile Include="UI\Pages\MonitorPage.cs" />
+    <Compile Include="UI\Pages\GraphicsDiagPage.cs" />
+    <Compile Include="UI\Pages\AudioDiagPage.cs" />
+    <Compile Include="UI\Pages\NetworkPage.cs" />
+    <Compile Include="UI\Pages\TransferPage.cs" />
+    <Compile Include="UI\Pages\DiskPage.cs" />
+    <Compile Include="UI\Pages\VersionPage.cs" />
+    <Compile Include="UI\Pages\LogCenterPage.cs" />
+    <Compile Include="UI\Pages\SecurityPage.cs" />
+    <Compile Include="UI\Pages\SettingsPage.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

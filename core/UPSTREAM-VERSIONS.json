@@ -1,0 +1,63 @@
+{
+  "svmetal_core_version": "0.8.2",
+  "svmetal_manager_version": "0.2.4",
+  "updated": "2026-12-21",
+  "upstream": {
+    "reims_vgpu": {
+      "repository": "https://github.com/steelbrain/reims-vgpu",
+      "branch": "master",
+      "pinned_commit": "85d71eb0220e3e71d7670c792057a36fe324b54c",
+      "license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
+      "patches": [
+        {
+          "path": "core/patches/reims-vgpu/0001-window-times-redraw-counts.patch",
+          "upstream_pr": "steelbrain/reims-vgpu#310",
+          "skip_if_already_applied": true,
+          "description": "Distinguish host-only redraws from new guest frames in window_times summaries"
+        },
+        {
+          "path": "core/patches/reims-vgpu/0002-windows-system-menu-fullscreen.patch",
+          "upstream_pr": null,
+          "skip_if_already_applied": true,
+          "description": "Native Win32 System Menu Full Screen item without intercepting guest shortcuts"
+        },
+        {
+          "path": "core/patches/reims-vgpu/0003-svmetal-core-v082-display-gpu-safety-telemetry.patch",
+          "upstream_pr": null,
+          "skip_if_already_applied": false,
+          "description": "Decoupled Windows guest modes (720p/1080p/1440p/1600p, 60/120Hz), dynamic SVMETAL_GPU_UUID/PCI guard, optional VA-API disable, SV080 real FPS telemetry"
+        }
+      ],
+      "build_artifact": "reims_vgpu_c.dll"
+    },
+    "metal2vulkan": {
+      "repository": "https://github.com/steelbrain/metal2vulkan",
+      "branch": "development",
+      "baseline_commit_used_in_v082_dll": "1d75f200",
+      "latest_audited_commit": "2868a1c5a469ece9941a7c93ea940999e08739cd",
+      "license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
+      "patches_for_latest_upstream": [
+        {
+          "path": "core/patches/metal2vulkan/0001-d3d11-import-label.patch",
+          "upstream_pr": "steelbrain/metal2vulkan#109",
+          "skip_if_already_applied": true,
+          "description": "Restore missing Label import in #[cfg(m2v_gpu)] d3d11 test module"
+        },
+        {
+          "path": "core/patches/metal2vulkan/0002-stage-test-crlf.patch",
+          "upstream_pr": "steelbrain/metal2vulkan#110",
+          "skip_if_already_applied": true,
+          "description": "Normalize CRLF in stage.rs helper_code() on Windows"
+        }
+      ]
+    },
+    "qemu_reims_vgpu": {
+      "repository": "https://github.com/steelbrain/qemu-reims-vgpu",
+      "branch": "steelbrain/reims-vgpu-rebase-2",
+      "pinned_commit": "6770eb3195623444f7624ec2c86f2d998f54af14",
+      "license": "GPL-2.0-only",
+      "patches": [],
+      "notes": "Zero C patches required in SVMetal Core v0.8.2; DirectSound small-buffer silence is avoided via profile-computed out.buffer-length >= 120ms (reported upstream in steelbrain/reims-vgpu#308)."
+    }
+  }
+}

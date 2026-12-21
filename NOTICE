@@ -1,0 +1,51 @@
+SVMetal — Upstream Copyright & Attribution Notice
+=================================================
+
+SVMetal is built upon and orchestrates several outstanding open-source projects.
+SVMetal does NOT claim authorship of any upstream virtualization, Vulkan
+translation, hypervisor, windowing, or firmware code.
+
+1. Reims vGPU
+   - Project:   https://github.com/steelbrain/reims-vgpu
+   - Copyright: Reims vGPU contributors (steelbrain et al.)
+   - License:   GPL-2.0-or-later OR LGPL-3.0-or-later
+   - Notes:     Includes IBM VGA 8x8 debug font glyphs in `question.rs`
+                attributed to Marcel Sondaar / SDL 3.4.18 (Public Domain).
+
+2. Metal2Vulkan
+   - Project:   https://github.com/steelbrain/metal2vulkan
+   - Copyright: Metal2Vulkan contributors (steelbrain et al.)
+   - License:   GPL-2.0-or-later OR LGPL-3.0-or-later
+
+3. QEMU (qemu-reims-vgpu fork)
+   - Project:   https://github.com/steelbrain/qemu-reims-vgpu
+   - Upstream:  https://www.qemu.org/
+   - Copyright: Fabrice Bellard and the QEMU project contributors
+   - License:   GPL-2.0-only (overall emulator; individual files GPL-2.0-or-later,
+                LGPL-2.1, BSD, MIT; `audio/dsound-ring.h` MIT)
+   - Trademark: QEMU is a trademark of Fabrice Bellard.
+
+4. SDL3 (Simple DirectMedia Layer)
+   - Project:   https://github.com/libsdl-org/SDL
+   - Copyright: Sam Lantinga and SDL contributors
+   - License:   Zlib License
+
+5. OpenCore Bootloader (user-supplied, not redistributed in this repository)
+   - Project:   https://github.com/acidanthera/OpenCorePkg
+   - Copyright: Acidanthera and OpenCore contributors
+   - License:   BSD-3-Clause
+
+6. OVMF / TianoCore EDK II (user-supplied, not redistributed in this repository)
+   - Project:   https://github.com/tianocore/edk2
+   - Copyright: TianoCore / EDK II contributors
+   - License:   BSD-2-Clause-Patent
+
+7. Trademarks
+   - Apple, macOS, Metal, CoreAudio, CoreMIDI, Finder, and Logic Pro are
+     trademarks of Apple Inc.
+   - NVIDIA and GeForce RTX are trademarks of NVIDIA Corporation.
+   - AMD and Radeon are trademarks of Advanced Micro Devices, Inc.
+   - Windows, DirectSound, and WHPX are trademarks of Microsoft Corporation.
+   - Vulkan is a registered trademark of the Khronos Group Inc.
+   - SVMetal is an independent community project and is not affiliated with,
+     endorsed by, or sponsored by Apple Inc., NVIDIA, AMD, or Microsoft.
