@@ -255,28 +255,30 @@ namespace SVMetalManager.Adapters
         private string ResolveUnifiedDailyDiskPath()
         {
             string regPath = Path.Combine(_svmetalRoot, @"disks\disks.json");
-            if (!File.Exists(regPath)) return "";
-            try
+            if (File.Exists(regPath))
             {
-                var d = JsonHelper.ReadDictFile(regPath);
-                string activeId = JsonHelper.GetStr(d, "activeDailyDiskId", JsonHelper.GetStr(d, "active_daily_disk_id", "daily-tahoe"));
-                if (d.TryGetValue("disks", out object rawObj) && rawObj is System.Collections.IEnumerable list)
+                try
                 {
-                    foreach (var item in list)
+                    var d = JsonHelper.ReadDictFile(regPath);
+                    string activeId = JsonHelper.GetStr(d, "activeDailyDiskId", JsonHelper.GetStr(d, "active_daily_disk_id", "daily-macos"));
+                    if (d.TryGetValue("disks", out object rawObj) && rawObj is System.Collections.IEnumerable list)
                     {
-                        if (item is Dictionary<string, object> rawDict)
+                        foreach (var item in list)
                         {
-                            var ed = new Dictionary<string, object>(rawDict, StringComparer.OrdinalIgnoreCase);
-                            if (string.Equals(JsonHelper.GetStr(ed, "id"), activeId, StringComparison.OrdinalIgnoreCase))
+                            if (item is Dictionary<string, object> rawDict)
                             {
-                                string p = JsonHelper.GetStr(ed, "path");
-                                if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
+                                var ed = new Dictionary<string, object>(rawDict, StringComparer.OrdinalIgnoreCase);
+                                if (string.Equals(JsonHelper.GetStr(ed, "id"), activeId, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    string p = JsonHelper.GetStr(ed, "path");
+                                    if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
+                                }
                             }
                         }
                     }
                 }
+                catch { }
             }
-            catch { }
             string genericDaily = Path.Combine(_svmetalRoot, @"disks\macOS-Daily.qcow2");
             if (File.Exists(genericDaily)) return genericDaily;
             string defaultDaily = Path.Combine(_svmetalRoot, @"disks\Tahoe-Daily.qcow2");
@@ -362,7 +364,7 @@ namespace SVMetalManager.Adapters
                         {
                             disk = sharedDaily;
                             isDecoupled = true;
-                            diskLabel = "统一日用解耦磁盘 (disks\\Tahoe-Daily.qcow2)";
+                            diskLabel = $"统一日用解耦磁盘 (disks\\{Path.GetFileName(sharedDaily)})";
                         }
                     }
 
