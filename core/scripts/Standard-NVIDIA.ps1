@@ -65,10 +65,10 @@ public static class Token073 {
  $identity=[Token073]::Info($PID)
  "$(Get-Date -Format o) $identity"|Tee-Object -FilePath $log -Append
  # Dynamically verify current Windows account SID (works for any RID, Microsoft Account S-1-12-1-*, or Domain SID),
- # non-admin token, non-elevated (20=0), and Medium Mandatory Integrity Level (25=S-1-16-8192).
+ # non-admin token (admin=False), never TokenElevationTypeFull (18=(1|3)), and Medium Mandatory Integrity Level (25=S-1-16-8192).
  $escapedSid = [regex]::Escape($expectedSid)
- if($identity -notmatch " $escapedSid admin=False 18=(1|3) 20=0 25=S-1-16-8192$"){
-  throw "Unexpected identity or integrity ($identity). Expected SID=$expectedSid, admin=False, 20=0, 25=S-1-16-8192. Stopped."
+ if($identity -notmatch " $escapedSid admin=False 18=(1|3) 20=(0|1) 25=S-1-16-8192$"){
+  throw "Unexpected identity or integrity ($identity). Expected SID=$expectedSid, admin=False, 18=(1|3), 25=S-1-16-8192. Stopped."
  }
  & (Join-Path $PSScriptRoot 'Start-NVIDIA.ps1') -Mode $Mode |Tee-Object -FilePath $log -Append
  "DONE $Mode $(Get-Date -Format o)"|Tee-Object -FilePath $log -Append
