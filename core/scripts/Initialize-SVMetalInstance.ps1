@@ -49,7 +49,8 @@ New-Item -ItemType Directory -Path (Join-Path $workDir 'runs') -Force | Out-Null
 $romFile = Get-ChildItem -LiteralPath $InstanceDir -Filter 'ReimsGraphics-*.rom' -ErrorAction SilentlyContinue | Select-Object -First 1
 $romName = if ($romFile) { $romFile.Name } else { 'ReimsGraphics.rom' }
 
-$qemuShare = Join-Path $QemuDir 'share'
+$qemuShareSub = Join-Path $QemuDir 'share\qemu'
+$qemuShare = if (Test-Path -LiteralPath $qemuShareSub) { $qemuShareSub } else { Join-Path $QemuDir 'share' }
 $argsPath  = Join-Path $PSScriptRoot 'args.json'
 $vmPath    = Join-Path $InstanceDir 'vm.toml'
 $profPath  = Join-Path $PSScriptRoot 'profile.json'
