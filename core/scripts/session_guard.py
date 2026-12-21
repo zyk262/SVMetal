@@ -222,6 +222,8 @@ def acquire_disk_lock(
     identity_alive_fn=is_process_identity_alive,
 ) -> dict[str, Any]:
     """Atomically acquire an exclusive disk lock via O_CREAT | O_EXCL, cleaning verified stale locks only."""
+    if not str(lock_path).lower().endswith('.lock'):
+        raise ValueError(f'Refusing to use non-.lock path as disk lock: {lock_path}')
     start_ft = owner_start_filetime if owner_start_filetime is not None else get_process_creation_filetime(owner_pid)
     payload = {
         'schema': 2,
@@ -245,6 +247,15 @@ def acquire_disk_lock(
                 os.close(fd)
             return payload
         except FileExistsError:
+            # Never read or unlink an unexpectedly oversized file (> 64 KiB)
+            try:
+                st = lock_path.stat()
+                if st.st_size > 65536:
+                    raise RuntimeError(
+                        f'Refusing to remove oversized file as disk lock ({st.st_size} bytes): {lock_path}'
+                    )
+            except OSError:
+                pass
             # Inspect existing lock to verify whether the recorded owner is still alive with the same start time
             existing: dict[str, Any] = {}
             try:

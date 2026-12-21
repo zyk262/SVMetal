@@ -472,7 +472,33 @@ def test_12_atomic_disk_lock_and_stale_recovery() -> dict:
 
         payload3 = session_guard.acquire_disk_lock(lock_f, owner_pid=os.getpid(), session_id='sess-3', run_dir=d / 'r3')
         assert payload3['session_id'] == 'sess-3'
-        return {'passed': True, 'concurrent_lock_blocked': True, 'stale_lock_recovered': True}
+
+        # 4. Safety guard: passing a non-.lock path (e.g. .qcow2) MUST raise ValueError without modifying it
+        fake_disk = d / 'macOS-Daily.qcow2'
+        fake_disk.write_bytes(b'QCOW2_SENTINEL')
+        non_lock_rejected = False
+        try:
+            session_guard.acquire_disk_lock(fake_disk, owner_pid=os.getpid(), session_id='sess-bad', run_dir=d / 'r4')
+        except ValueError:
+            non_lock_rejected = True
+        assert non_lock_rejected and fake_disk.read_bytes() == b'QCOW2_SENTINEL'
+
+        # 5. Safety guard: oversized >64 KiB .lock file MUST NOT be unlinked
+        big_lock = d / 'oversized.svmetal.lock'
+        big_lock.write_bytes(b'X' * 70000)
+        oversized_rejected = False
+        try:
+            session_guard.acquire_disk_lock(big_lock, owner_pid=os.getpid(), session_id='sess-big', run_dir=d / 'r5')
+        except RuntimeError as exc:
+            oversized_rejected = 'oversized' in str(exc).lower()
+        assert oversized_rejected and big_lock.stat().st_size == 70000
+        return {
+            'passed': True,
+            'concurrent_lock_blocked': True,
+            'stale_lock_recovered': True,
+            'non_lock_path_rejected': True,
+            'oversized_file_protected': True,
+        }
 
 
 def main() -> int:
