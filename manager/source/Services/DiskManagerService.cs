@@ -19,20 +19,60 @@ namespace SVMetalManager.Services
         public const string ExpectedBaselineDiskSha256 = "3e25c614b716ad419c15470b61a846370fce8d0d0b08ce775b91729e612feb4e";
         private readonly string _svmetalRoot;
         private readonly ManagerLogger _logger;
+        private static string _registeredRoot = "";
+        private static string _registeredWorkDir = "";
 
         public DiskManagerService(string svmetalRoot, ManagerLogger logger)
         {
             _svmetalRoot = svmetalRoot;
             _logger = logger;
+            _registeredRoot = svmetalRoot ?? "";
+            _registeredWorkDir = string.IsNullOrEmpty(svmetalRoot) ? "" : Path.Combine(svmetalRoot, @"core\work");
+        }
+
+        public static void RegisterActiveWorkPath(string tiWorkPath)
+        {
+            if (!string.IsNullOrWhiteSpace(tiWorkPath)) _registeredWorkDir = tiWorkPath;
         }
 
         public string BaselineDiskPath => Path.Combine(_svmetalRoot, @"baseline\v0.7.6-RTX5060Ti\work\sv076\ti\instance\Tahoe-5060Ti.qcow2");
         public string DiskPoolDir => Path.Combine(_svmetalRoot, "disks");
         public string DiskPoolRegistryPath => Path.Combine(_svmetalRoot, @"disks\disks.json");
-        public string UnifiedDailyDiskPath => Path.Combine(_svmetalRoot, @"disks\Tahoe-Daily.qcow2");
+        public string UnifiedDailyDiskPath
+        {
+            get
+            {
+                string generic = Path.Combine(_svmetalRoot, @"disks\macOS-Daily.qcow2");
+                if (File.Exists(generic)) return generic;
+                string legacy = Path.Combine(_svmetalRoot, @"disks\Tahoe-Daily.qcow2");
+                return File.Exists(legacy) ? legacy : generic;
+            }
+        }
         public string MigrateScriptPath => Path.Combine(_svmetalRoot, @"disks\Migrate-DailyDisk.ps1");
 
-        public static bool IsAnyQemuRunning() => Process.GetProcessesByName("qemu-system-x86_64").Length > 0;
+        public bool IsSvmetalVmRunning(ICoreAdapter adapter = null)
+        {
+            if (adapter != null && VmIdentityService.TryGetActiveSession(adapter.Runtime.TiWorkPath, out _))
+                return true;
+            if (VmIdentityService.TryGetActiveSession(Path.Combine(_svmetalRoot, @"core\work"), out _))
+                return true;
+            if (adapter != null && VmIdentityService.IsDiskLockActivelyHeld(adapter.Runtime.DiskPath, out _))
+                return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Session-verified check: returns true ONLY if an SVMetal-owned QEMU session (verified via active-session.json
+        /// PID + creation FILETIME) is running. Never mistakes unrelated third-party QEMU VMs for SVMetal.
+        /// </summary>
+        public static bool IsAnyQemuRunning()
+        {
+            if (!string.IsNullOrEmpty(_registeredWorkDir) && VmIdentityService.TryGetActiveSession(_registeredWorkDir, out _))
+                return true;
+            if (!string.IsNullOrEmpty(_registeredRoot) && VmIdentityService.TryGetActiveSession(Path.Combine(_registeredRoot, @"core\work"), out _))
+                return true;
+            return false;
+        }
 
         public static bool IsProtectedReadOnlyPath(string path)
         {
@@ -131,8 +171,8 @@ namespace SVMetalManager.Services
                 string chkFile = Path.Combine(rt.TiWorkPath, "disk-check.json");
                 info.CheckSummary = File.Exists(chkFile) ? "已执行只读 qemu-img check（详见 disk-check.json）" : "未执行离线完整性检查";
 
-                // Read snapshots non-destructively (read-only if QEMU not running)
-                if (!IsAnyQemuRunning())
+                // Read snapshots non-destructively (read-only if SVMetal VM is not running)
+                if (!IsSvmetalVmRunning(adapter))
                 {
                     string imgExe = ResolveQemuImg(adapter);
                     if (!string.IsNullOrEmpty(imgExe))
@@ -159,10 +199,12 @@ namespace SVMetalManager.Services
 
         private string ResolveQemuImg(ICoreAdapter adapter)
         {
+            string pub = Path.Combine(adapter.Runtime.TiWorkPath, @"qemu\bin\qemu-img.exe");
+            if (File.Exists(pub)) return pub;
             string local = Path.Combine(adapter.Runtime.TiWorkPath, @"fixed\qemu\bin\qemu-img.exe");
             if (File.Exists(local)) return local;
-            string v080 = Path.Combine(_svmetalRoot, @"development\v080\work\sv076\ti\fixed\qemu\bin\qemu-img.exe");
-            if (File.Exists(v080)) return v080;
+            string coreFallback = Path.Combine(_svmetalRoot, @"core\work\qemu\bin\qemu-img.exe");
+            if (File.Exists(coreFallback)) return coreFallback;
             return "";
         }
 
@@ -172,8 +214,8 @@ namespace SVMetalManager.Services
         /// </summary>
         public async Task<(bool ok, string message)> MigrateExistingDailyDiskAsync(string sourceDiskPath, bool createPreUpgradeSnapshot)
         {
-            if (IsAnyQemuRunning())
-                return (false, "检测到 QEMU 正在运行！日用磁盘迁移必须在真实 macOS 完全正常关机后执行。");
+            if (IsSvmetalVmRunning())
+                return (false, "检测到 SVMetal 虚拟机正在运行！日用磁盘迁移必须在真实 macOS 完全正常关机后执行。");
             if (string.IsNullOrWhiteSpace(sourceDiskPath) || !File.Exists(sourceDiskPath))
                 return (false, $"未找到源日用磁盘：{sourceDiskPath}");
             if (IsProtectedReadOnlyPath(sourceDiskPath))
@@ -204,8 +246,8 @@ namespace SVMetalManager.Services
         {
             if (adapter.Runtime.Manifest.IsReadOnlyBaseline || IsProtectedReadOnlyPath(adapter.Runtime.DiskPath))
                 return (false, "严禁对只读冻结基线磁盘创建或修改快照。");
-            if (IsAnyQemuRunning())
-                return (false, "检测到 QEMU 正在运行！创建 QCOW2 快照必须在虚拟机完全关机后进行。");
+            if (IsSvmetalVmRunning(adapter))
+                return (false, "检测到 SVMetal 虚拟机正在运行！创建 QCOW2 快照必须在虚拟机完全关机后进行。");
             if (string.IsNullOrWhiteSpace(snapshotName) || !Regex.IsMatch(snapshotName, "^[A-Za-z0-9._\\-]{2,48}$"))
                 return (false, "快照名称仅允许字母、数字、点、横杠或下划线（2-48 字符）。");
             if (!File.Exists(adapter.Runtime.DiskPath))
@@ -226,8 +268,8 @@ namespace SVMetalManager.Services
         {
             if (adapter.Runtime.Manifest.IsReadOnlyBaseline || IsProtectedReadOnlyPath(adapter.Runtime.DiskPath))
                 return (false, "严禁修改只读冻结基线磁盘。");
-            if (IsAnyQemuRunning())
-                return (false, "检测到 QEMU 正在运行！回滚 QCOW2 快照前必须完全关机。");
+            if (IsSvmetalVmRunning(adapter))
+                return (false, "检测到 SVMetal 虚拟机正在运行！回滚 QCOW2 快照前必须完全关机。");
             if (string.IsNullOrWhiteSpace(snapshotName) || !Regex.IsMatch(snapshotName, "^[A-Za-z0-9._\\-]{2,48}$"))
                 return (false, "无效的快照名称。");
             string imgExe = ResolveQemuImg(adapter);
@@ -252,8 +294,8 @@ namespace SVMetalManager.Services
             var rt = adapter.Runtime;
             if (rt.Manifest.IsReadOnlyBaseline)
                 return (false, "严禁修改冻结基线虚拟磁盘。");
-            if (IsAnyQemuRunning())
-                return (false, "检测到 QEMU 正在运行！所有磁盘复制/备份/恢复操作必须在虚拟机完全关闭后进行。");
+            if (IsSvmetalVmRunning(adapter))
+                return (false, "检测到 SVMetal 虚拟机正在运行！所有磁盘复制/备份/恢复操作必须在虚拟机完全关闭后进行。");
             if (File.Exists(rt.DiskPath))
                 return (true, $"磁盘已就绪：{rt.DiskPath}");
             if (!File.Exists(BaselineDiskPath))
@@ -302,7 +344,7 @@ namespace SVMetalManager.Services
 
         public async Task<(bool ok, string message)> RunQemuImgCheckAsync(ICoreAdapter adapter)
         {
-            if (IsAnyQemuRunning()) return (false, "请先完全关闭虚拟机再执行离线 qemu-img 检查。");
+            if (IsSvmetalVmRunning(adapter)) return (false, "请先完全关闭 SVMetal 虚拟机再执行离线 qemu-img 检查。");
             var rt = adapter.Runtime;
             if (!File.Exists(rt.DiskPath)) return (false, "当前版本尚未关联或准备虚拟磁盘。");
             string imgExe = ResolveQemuImg(adapter);
@@ -325,7 +367,7 @@ namespace SVMetalManager.Services
         public async Task<(bool ok, string message)> ColdBackupDiskAsync(
             ICoreAdapter adapter, string destBackupFile, IProgress<(double pct, string stage)> progress, CancellationToken ct)
         {
-            if (IsAnyQemuRunning()) return (false, "检测到 QEMU 正在运行！严禁热复制正在写入的虚拟磁盘。");
+            if (IsSvmetalVmRunning(adapter)) return (false, "检测到 SVMetal 虚拟机正在运行！严禁热复制正在写入的虚拟磁盘。");
             var rt = adapter.Runtime;
             if (!File.Exists(rt.DiskPath)) return (false, "当前版本尚无虚拟磁盘可备份。");
 
@@ -357,7 +399,7 @@ namespace SVMetalManager.Services
             var rt = adapter.Runtime;
             if (rt.Manifest.IsReadOnlyBaseline || IsProtectedReadOnlyPath(rt.DiskPath))
                 return (false, "严禁覆盖冻结基线磁盘。");
-            if (IsAnyQemuRunning()) return (false, "检测到 QEMU 正在运行！恢复前必须完全关闭虚拟机。");
+            if (IsSvmetalVmRunning(adapter)) return (false, "检测到 SVMetal 虚拟机正在运行！恢复前必须完全关闭虚拟机。");
             if (!File.Exists(srcBackupFile)) return (false, "未找到备份文件。");
 
             long len = new FileInfo(srcBackupFile).Length;

@@ -37,6 +37,7 @@ def _load(name: str, path: Path):
 
 power_guard = _load('power_guard', TI_OUT / 'power_guard.py')
 monitor_guard = _load('monitor_guard', TI_OUT / 'monitor_guard.py')
+session_guard = _load('session_guard', TI_OUT / 'session_guard.py')
 
 
 class FakeClock:
@@ -356,6 +357,121 @@ def test_8_acpi_grace_no_self_interrupt() -> dict:
         }
 
 
+def test_9_pid_reuse_protection() -> dict:
+    """Verify guard.alive start_ticks rejects OS PID reuse even if a different live process now holds the PID."""
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        stop_f = d / 'STOP.txt'
+        guard_f = d / 'guard.alive'
+        alert_f = d / 'ALERT'
+
+        # Record CURRENT live PID, but with a bogus creation FILETIME (simulating PID reuse by an unrelated process!)
+        my_pid = os.getpid()
+        real_ft = monitor_guard.get_windows_pid_start_filetime(my_pid)
+        assert real_ft is not None and real_ft > 0, f'Expected valid FILETIME for current PID {my_pid}'
+        assert monitor_guard.is_windows_pid_alive(my_pid, real_ft) is True
+        bogus_ft = real_ft - 600_000_000  # 60 seconds earlier -> different process!
+        assert monitor_guard.is_windows_pid_alive(my_pid, bogus_ft) is False
+
+        guard_f.write_text(f'{my_pid}\r\nstart_ticks={bogus_ft}\r\nsession=oldtest\r\n', encoding='ascii')
+        clk = FakeClock(6000.0)
+        tr = monitor_guard.MonotonicGuardTracker(stop_f, guard_f, alert_f, heartbeat_timeout_sec=15.0, clock_fn=clk)
+        ev = tr.evaluate()
+        assert ev.ok is False and ev.category == 'MONITOR_EXITED' and ev.action == 'GRACEFUL_ACPI', ev
+        return {
+            'passed': True,
+            'real_start_ft_matched': True,
+            'reused_pid_rejected': True,
+            'category': ev.category,
+        }
+
+
+def test_10_secret_redaction_cmd_and_env() -> dict:
+    """Verify Apple SMC OSK and Bearer tokens are scrubbed before cmd.json or env.txt are persisted."""
+    fake_osk = 'synthetic-osk-string-must-never-leak-to-disk-64bytes-padding-123'
+    raw_cmd = [
+        'qemu-system-x86_64.exe',
+        '-device', f'isa-applesmc,osk={fake_osk}',
+        '-qmp', 'tcp:127.0.0.1:54321',
+    ]
+    scrubbed = session_guard.redact_cmd(raw_cmd)
+    joined = ' '.join(scrubbed)
+    assert fake_osk not in joined, joined
+    assert 'isa-applesmc,osk=<REDACTED>' in joined, joined
+    assert session_guard.redact_env_line('REIMS_VGPU_WINDOW_HOST_DROP_TOKEN', 'secret123') == 'REIMS_VGPU_WINDOW_HOST_DROP_TOKEN=<REDACTED>'
+    assert session_guard.redact_env_line('SVMETAL_APPLE_OSK', fake_osk) == 'SVMETAL_APPLE_OSK=<REDACTED>'
+    assert session_guard.redact_env_line('SV080_REFRESH_HZ', '120') == 'SV080_REFRESH_HZ=120'
+    return {'passed': True, 'osk_redacted_in_cmd': True, 'token_and_osk_redacted_in_env': True}
+
+
+def test_11_validation_marker_fingerprint_invalidation() -> dict:
+    """Verify Check/Firmware markers automatically invalidate when GPU UUID, driver, profile, or DLL changes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        prof = d / 'profile.json'
+        dll = d / 'reims_vgpu_c.dll'
+        marker = d / 'passed-Check.txt'
+        prof.write_text('{"guest_mode":"1920x1080"}\n', encoding='utf-8')
+        dll.write_bytes(b'DLL-V1')
+
+        fp1 = session_guard.compute_validation_fingerprint('GPU-AAA', '572.16', prof, dll)
+        session_guard.write_validation_marker(marker, d / 'run1', fp1)
+        ok1, _ = session_guard.validate_marker_file(marker, fp1)
+        assert ok1 is True
+
+        # Change GPU UUID -> MUST invalidate
+        fp_gpu = session_guard.compute_validation_fingerprint('GPU-BBB', '572.16', prof, dll)
+        ok_gpu, why_gpu = session_guard.validate_marker_file(marker, fp_gpu)
+        assert ok_gpu is False and 'gpu_uuid' in why_gpu
+
+        # Change driver version -> MUST invalidate
+        fp_drv = session_guard.compute_validation_fingerprint('GPU-AAA', '576.02', prof, dll)
+        ok_drv, why_drv = session_guard.validate_marker_file(marker, fp_drv)
+        assert ok_drv is False and 'driver_version' in why_drv
+
+        # Edit profile.json -> MUST invalidate
+        prof.write_text('{"guest_mode":"2560x1600"}\n', encoding='utf-8')
+        fp_prof = session_guard.compute_validation_fingerprint('GPU-AAA', '572.16', prof, dll)
+        ok_prof, why_prof = session_guard.validate_marker_file(marker, fp_prof)
+        assert ok_prof is False and 'profile_sha256' in why_prof
+
+        # Legacy unversioned plain-text marker -> MUST invalidate
+        marker.write_text('C:\\old\\run\\path\n', encoding='utf-8')
+        ok_leg, _ = session_guard.validate_marker_file(marker, fp1)
+        assert ok_leg is False
+        return {'passed': True, 'gpu_change_invalidated': True, 'driver_change_invalidated': True, 'profile_change_invalidated': True, 'legacy_marker_rejected': True}
+
+
+def test_12_atomic_disk_lock_and_stale_recovery() -> dict:
+    """Verify atomic O_EXCL disk lock blocks concurrent live sessions and cleans verified stale locks."""
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        lock_f = d / 'macOS-Daily.qcow2.svmetal.lock'
+
+        # 1. Acquire lock with current live PID
+        payload = session_guard.acquire_disk_lock(lock_f, owner_pid=os.getpid(), session_id='sess-1', run_dir=d / 'r1')
+        assert lock_f.is_file() and payload['session_id'] == 'sess-1'
+
+        # 2. Second concurrent acquisition MUST fail while owner is alive
+        blocked = False
+        try:
+            session_guard.acquire_disk_lock(lock_f, owner_pid=os.getpid(), session_id='sess-2', run_dir=d / 'r2')
+        except RuntimeError as exc:
+            blocked = 'Disk lock active' in str(exc)
+        assert blocked is True, 'Concurrent disk lock acquisition was not blocked!'
+
+        # 3. Replace lock with dead process PID -> must be cleaned and re-acquired cleanly
+        dead_proc = subprocess.Popen([sys.executable, '-I', '-c', 'pass'])
+        dead_pid = dead_proc.pid
+        dead_proc.wait(timeout=5)
+        time.sleep(0.1)
+        lock_f.write_text(json.dumps({'pid': dead_pid, 'watcher_pid': dead_pid, 'session_id': 'stale-sess'}), encoding='utf-8')
+
+        payload3 = session_guard.acquire_disk_lock(lock_f, owner_pid=os.getpid(), session_id='sess-3', run_dir=d / 'r3')
+        assert payload3['session_id'] == 'sess-3'
+        return {'passed': True, 'concurrent_lock_blocked': True, 'stale_lock_recovered': True}
+
+
 def main() -> int:
     results = {}
     tests = [
@@ -367,6 +483,10 @@ def main() -> int:
         ('hardware_fault_injection', test_6_hardware_fault_injection_and_acpi_interrupt),
         ('guard_alive_concurrent_sharing_stress', test_7_guard_alive_concurrent_sharing_stress),
         ('acpi_grace_no_self_interrupt', test_8_acpi_grace_no_self_interrupt),
+        ('pid_reuse_protection', test_9_pid_reuse_protection),
+        ('secret_redaction_cmd_and_env', test_10_secret_redaction_cmd_and_env),
+        ('validation_marker_fingerprint_invalidation', test_11_validation_marker_fingerprint_invalidation),
+        ('atomic_disk_lock_and_stale_recovery', test_12_atomic_disk_lock_and_stale_recovery),
     ]
     for name, fn in tests:
         res = fn()

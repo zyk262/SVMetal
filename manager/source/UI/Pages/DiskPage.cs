@@ -127,16 +127,16 @@ namespace SVMetalManager.UI.Pages
 
         private async void OnMigrateDailyDisk()
         {
-            if (Services.DiskManagerService.IsAnyQemuRunning())
+            if (_app.DiskManager.IsSvmetalVmRunning(_app.ActiveAdapter))
             {
-                _showBanner("检测到 QEMU 正在运行！请先在 macOS 中正常关机后再执行日用磁盘迁移（绝不热移动运行中的磁盘）。");
+                _showBanner("检测到 SVMetal 虚拟机正在运行！请先在 macOS 中正常关机后再执行日用磁盘迁移（绝不热移动运行中的磁盘）。");
                 return;
             }
             string root = _app.Config.SvmetalRoot;
             string[] candidates =
             {
-                Path.Combine(root, @"development\v0791\work\sv076\ti\instance\Tahoe-5060Ti.qcow2"),
-                Path.Combine(root, @"development\v0791-hotfix.2\work\sv076\ti\instance\Tahoe-5060Ti.qcow2")
+                Path.Combine(root, @"core\work\instance\macOS-Daily.qcow2"),
+                Path.Combine(root, @"core\work\instance\Tahoe-5060Ti.qcow2")
             };
             string src = null;
             foreach (var c in candidates) { if (File.Exists(c)) { src = c; break; } }

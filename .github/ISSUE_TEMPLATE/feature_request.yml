@@ -1,0 +1,31 @@
+name: Feature Request
+description: Suggest an improvement or new capability for SVMetal Core or Manager
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - SVMetal Core
+        - SVMetal Manager
+        - Guest Enhancements
+        - Hardware Compatibility / Audio / MIDI
+        - Documentation / Tooling
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What limitation or workflow pain point are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the expected behavior and any safety / compatibility constraints.
+    validations:
+      required: true

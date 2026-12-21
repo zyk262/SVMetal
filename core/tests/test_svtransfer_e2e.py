@@ -31,10 +31,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEV_ROOT = HERE.parent
+TRANSFER_DIR = DEV_ROOT / "services" / "transfer"
+sys.path.insert(0, str(TRANSFER_DIR))
 sys.path.insert(0, str(HERE))
 
 import svtransfer_host as svt
-import test_sdl3_drop as sdltest
+try:
+    import test_sdl3_drop as sdltest
+except ImportError:
+    sdltest = None
 
 CHUNK = 1024 * 1024  # 1 MiB
 
@@ -225,11 +230,14 @@ def main() -> int:
                 assert svt.sanitize_rel_path(bad_rel) is None, f"Failed to reject {bad_rel!r}"
             results["test_1_auth_and_traversal"] = "PASS"
 
-            # --- TEST 2: Real SDL3 OLE IDropTarget -> Live SVTransfer POST ---
-            dll_path = DEV_ROOT / "work" / "sv076" / "ti" / "fixed" / "qemu" / "bin" / "SDL3.dll"
-            rc_sdl = sdltest.run_self_test(dll_path, post_url=f"{base_url}/host-drop", token=token)
-            assert rc_sdl == 0
-            results["test_2_sdl3_ole_to_svtransfer"] = "PASS"
+            # --- TEST 2: Real SDL3 OLE IDropTarget -> Live SVTransfer POST (optional when SDL3.dll & helper installed) ---
+            dll_path = DEV_ROOT / "work" / "qemu" / "bin" / "SDL3.dll"
+            if sdltest is not None and dll_path.is_file():
+                rc_sdl = sdltest.run_self_test(dll_path, post_url=f"{base_url}/host-drop", token=token)
+                assert rc_sdl == 0
+                results["test_2_sdl3_ole_to_svtransfer"] = "PASS"
+            else:
+                results["test_2_sdl3_ole_to_svtransfer"] = "SKIPPED (SDL3.dll or test_sdl3_drop not present)"
 
             # --- TEST 3: Multi-file + Recursive Folder (.logicx + empty dir + Unicode/Emoji + MIDI/WAV/AIFF/ZIP/DMG/PKG) ---
             f_mid = src_root / "主旋律_🎹.mid"
@@ -355,8 +363,8 @@ def main() -> int:
             wait_task_state(base_url, tid8, ("completed",))
             results["test_8_cancel_cleanup_and_retry"] = "PASS"
 
-            # --- TEST 9: 1.05 GB Large File Streaming + O(1) RAM + Concurrent SDL3 Window Responsiveness ---
-            big_size_mb = 1075  # 1,127,219,200 bytes (> 1.05 GiB)
+            # --- TEST 9: Large File Streaming + O(1) RAM + Concurrent SDL3 Window Responsiveness ---
+            big_size_mb = 64 if "--ci" in sys.argv else 1075  # 64 MiB in CI, > 1.05 GiB locally
             f_big = src_root / "LogicPro_Orchestra_Library_1GB.pkg"
             rss_before = get_rss_mb()
             with f_big.open("wb") as fh:
@@ -364,11 +372,13 @@ def main() -> int:
                     # Vary first 4 bytes per MiB so content is non-trivial without slow urandom
                     fh.write(i.to_bytes(4, "little") + block_1m[4:])
 
-            # Launch a concurrent SDL3 window event-loop responsiveness monitor during the 1.05 GB transfer!
+            # Launch a concurrent SDL3 window event-loop responsiveness monitor during the streaming transfer (if SDL3 available)
             sdl_done = threading.Event()
             sdl_stats = {"polls": 0, "max_poll_ms": 0.0}
 
             def _pump_sdl():
+                if sdltest is None or not dll_path.is_file():
+                    return
                 sdl = sdltest.load_sdl3(dll_path)
                 if not sdl.SDL_Init(sdltest.SDL_INIT_VIDEO):
                     return
@@ -441,14 +451,17 @@ def main() -> int:
             }
 
             # --- TEST 10: Independent Progress UI live launch + render + clean exit ---
-            ui_stop = td_path / "ui.stop"
-            ui_proc = sp.Popen(
-                [sys.executable, "-I", "-u", str(HERE / "svtransfer_ui.py"), "--url", base_url, "--show", "--auto-close", "1.8", "--stop-file", str(ui_stop)],
-                creationflags=sp.CREATE_NO_WINDOW,
-            )
-            ui_rc = ui_proc.wait(timeout=8)
-            assert ui_rc == 0, f"svtransfer_ui.py exited with {ui_rc}"
-            results["test_10_progress_ui_lifecycle"] = "PASS"
+            if "--headless" in sys.argv:
+                results["test_10_progress_ui_lifecycle"] = "SKIPPED (--headless)"
+            else:
+                ui_stop = td_path / "ui.stop"
+                ui_proc = sp.Popen(
+                    [sys.executable, "-I", "-u", str(TRANSFER_DIR / "svtransfer_ui.py"), "--url", base_url, "--show", "--auto-close", "1.8", "--stop-file", str(ui_stop)],
+                    creationflags=sp.CREATE_NO_WINDOW,
+                )
+                ui_rc = ui_proc.wait(timeout=8)
+                assert ui_rc == 0, f"svtransfer_ui.py exited with {ui_rc}"
+                results["test_10_progress_ui_lifecycle"] = "PASS"
 
         finally:
             httpd.shutdown()

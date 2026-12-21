@@ -2,15 +2,18 @@
 
 **面向 Windows 11 的 GPU 加速 macOS 虚拟化系统与原生图形化管理器（QEMU + WHPX + Reims vGPU + Metal2Vulkan + NVIDIA Vulkan）**
 
+[![CI](https://github.com/zyk262/SVMetal/actions/workflows/ci.yml/badge.svg)](https://github.com/zyk262/SVMetal/actions/workflows/ci.yml)
 [![Release Stage](https://img.shields.io/badge/Status-Alpha%20%2F%20Pre--Release-yellow)](docs/VERIFICATION-EVIDENCE.md)
-[![Core Version](https://img.shields.io/badge/SVMetal_Core-v0.8.2-blue)](core/UPSTREAM-VERSIONS.json)
+[![Core Version](https://img.shields.io/badge/SVMetal_Core-v0.8.2--alpha.2-blue)](core/UPSTREAM-VERSIONS.json)
 [![Manager Version](https://img.shields.io/badge/SVMetal_Manager-v0.2.4-brightgreen)](manager/README.md)
 [![Manager License](https://img.shields.io/badge/Manager_License-MIT-green)](manager/LICENSE)
 [![Patches License](https://img.shields.io/badge/Core_Patches-GPL--2.0--or--later%20OR%20LGPL--3.0--or--later-orange)](core/patches/LICENSE)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [安装与构建](docs/INSTALL-AND-BUILD.md) | [兼容性矩阵](docs/COMPATIBILITY.md) | [常见问题与排障](docs/FAQ-AND-TROUBLESHOOTING.md)
 
-> **法律与许可声明：** SVMetal **绝不提供、托管、打包或分发**任何 macOS 安装镜像、虚拟磁盘、OpenCore/OVMF 固件二进制或 Apple SMC 专有密钥（OSK）。用户须自行确保对 macOS 的获取、安装与使用完全符合 Apple 软件许可协议及所在司法辖区的适用法律。详见 [LEGAL-MACOS.md](LEGAL-MACOS.md)。
+> **Alpha 定位与法律声明：**
+> - **非开箱即用整包**：当前 Alpha 版本仅提供 SVMetal Manager、Core 编排脚本、上游最小源码补丁与客体工具 ISO；用户需自行构建或准备上游 `qemu-reims-vgpu`、OVMF/OpenCore 固件与合法的 macOS 系统安装。
+> - **不分发 Apple 专有资产**：SVMetal **绝不提供、托管、打包或分发**任何 macOS 安装镜像、虚拟磁盘、OpenCore/OVMF 固件二进制或 Apple SMC 密钥（OSK）。详见 [LEGAL-MACOS.md](LEGAL-MACOS.md)。
 
 ---
 
@@ -95,7 +98,7 @@
 
 - **操作系统**：Windows 11（64 位），已启用 **Windows 虚拟机监控程序平台（WHPX）**。
 - **处理器**：支持硬件虚拟化的现代 x86_64 CPU（默认分配 8 核）。
-- **内存**：建议宿主机 ≥ 64 GB（默认虚拟机 32 GiB；启动预检要求保留 ≥ 42 GiB 可用物理内存与 ≥ 44 GiB 可用提交内存）。
+- **内存**：建议宿主机 ≥ 32 GB（32 GiB 虚拟机配置建议 ≥ 64 GB）；启动预检按实际分配的虚拟机内存动态计算安全余量（`VmGiB + 10 GiB` 可用物理内存 / `VmGiB + 12 GiB` 可用提交内存，例如 16 GiB 虚拟机要求 26/28 GiB，32 GiB 虚拟机要求 42/44 GiB）。
 - **显卡**：**支持 Vulkan 的 NVIDIA 独立显卡**（已在 **NVIDIA GeForce RTX 5060 Ti** 雷电 4 外接显卡上验证通过）。
   - *已知硬件限制*：**AMD Radeon 8060S**（RDNA 3.5 核显）存在 Windows `WATCHDOG 0x141` / `VK_ERROR_DEVICE_LOST` 掉卡问题（已向上游提交诊断报告 `steelbrain/reims-vgpu#309`）；Lavapipe 软件渲染仅作应急恢复参考。
 - **全新 Windows 环境构建依赖**：

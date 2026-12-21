@@ -75,11 +75,14 @@ powershell -ExecutionPolicy Bypass -File .\core\scripts\Initialize-SVMetalInstan
 ## 7. Run Automated Host Verification (No Guest Boot)
 
 ```powershell
-# Runs 8/8 Core v0.8.2 stability, Modern Standby, incremental EventRecordID, FileShare stress, and ACPI tests
+# Runs 12/12 Core v0.8.2 stability, Modern Standby, incremental EventRecordID, PID reuse, OSK redaction, fingerprint invalidation, and atomic disk lock tests
 python -X utf8 .\core\tests\test_v082_stability_guard.py
 
 # Runs end-to-end SVTransfer file drag-and-drop host protocol test
 python -X utf8 .\core\tests\test_svtransfer_e2e.py
+
+# Runs privacy, secret, forbidden-file, and PowerShell 5.1 BOM audit
+python -X utf8 .\scripts\Audit-PublicRelease.py
 ```
 
 ## 8. Launch & Install Guest Enhancements

@@ -277,6 +277,8 @@ namespace SVMetalManager.Adapters
                 }
             }
             catch { }
+            string genericDaily = Path.Combine(_svmetalRoot, @"disks\macOS-Daily.qcow2");
+            if (File.Exists(genericDaily)) return genericDaily;
             string defaultDaily = Path.Combine(_svmetalRoot, @"disks\Tahoe-Daily.qcow2");
             return File.Exists(defaultDaily) ? defaultDaily : "";
         }
@@ -300,8 +302,8 @@ namespace SVMetalManager.Adapters
                         Version = JsonHelper.GetStr(d, "version"),
                         ReleaseDate = JsonHelper.GetStr(d, "releaseDate"),
                         RelativeRoot = JsonHelper.GetStr(d, "relativeRoot"),
-                        TiOutputRel = JsonHelper.GetStr(d, "tiOutputRel", @"outputs\SVMetal-076\Ti"),
-                        TiWorkRel = JsonHelper.GetStr(d, "tiWorkRel", @"work\sv076\ti"),
+                        TiOutputRel = JsonHelper.GetStr(d, "tiOutputRel", "scripts"),
+                        TiWorkRel = JsonHelper.GetStr(d, "tiWorkRel", "work"),
                         ToolsIsoRel = JsonHelper.GetStr(d, "toolsIsoRel", ""),
                         SharedDirRel = JsonHelper.GetStr(d, "sharedDirRel", "shared"),
                         TransferScriptRel = JsonHelper.GetStr(d, "transferScriptRel", ""),
@@ -333,7 +335,9 @@ namespace SVMetalManager.Adapters
                     string root = Path.Combine(_svmetalRoot, manifest.RelativeRoot);
                     string tiOut = Path.Combine(root, manifest.TiOutputRel);
                     string tiWork = Path.Combine(root, manifest.TiWorkRel);
-                    string localDisk = Path.Combine(tiWork, @"instance\Tahoe-5060Ti.qcow2");
+                    string localGeneric = Path.Combine(tiWork, @"instance\macOS-Daily.qcow2");
+                    string localLegacy = Path.Combine(tiWork, @"instance\Tahoe-5060Ti.qcow2");
+                    string localDisk = File.Exists(localGeneric) ? localGeneric : (File.Exists(localLegacy) ? localLegacy : localGeneric);
                     string disk = localDisk;
                     bool isDecoupled = false;
                     string diskLabel = manifest.IsReadOnlyBaseline ? "冻结只读基线磁盘" : "版本独立目录";
@@ -380,7 +384,9 @@ namespace SVMetalManager.Adapters
                             {
                                 var parts = line.Split(new[] { ' ' }, 2);
                                 if (parts.Length < 2) continue;
-                                string p = Path.IsPathRooted(parts[1]) ? parts[1] : Path.Combine(tiWork, parts[1]);
+                                string p = Path.IsPathRooted(parts[1])
+                                    ? parts[1]
+                                    : (File.Exists(Path.Combine(root, parts[1])) ? Path.Combine(root, parts[1]) : Path.Combine(tiWork, parts[1]));
                                 if (!File.Exists(p)) missing++;
                             }
                             intact = missing == 0 && entryCount > 0;

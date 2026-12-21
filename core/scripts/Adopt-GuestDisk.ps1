@@ -1,57 +1,94 @@
-# SVMetal v0.8.0 — Atomic Zero-Copy Guest Disk Adoption (and Instant Rollback)
-# Safely moves an existing configured Tahoe-5060Ti.qcow2 from v0791 into v080
-# ONLY when ZERO QEMU processes are running, avoiding a duplicate 57 GB copy while
-# guaranteeing that no two Core versions ever share or concurrently write the same qcow2.
+﻿# SVMetal Core — Generic Offline Guest Disk Adoption & Verification Helper
+# Safely registers an existing user-owned .qcow2 macOS disk into disks\disks.json
+# ONLY when no SVMetal QEMU session is active and the source path is not in a protected read-only area.
 param(
-  [switch]$RevertToV0791
+  [Parameter(Mandatory = $true)]
+  [string]$SourceDiskPath,
+  [string]$DiskId = 'daily-macos',
+  [string]$DisplayName = 'Daily macOS Disk',
+  [switch]$MoveToDiskPool,
+  [switch]$CreateSnapshot
 )
 $ErrorActionPreference = 'Stop'
 
-if (Get-Process 'qemu-system-*' -ErrorAction SilentlyContinue) {
-  throw 'QEMU is currently running! Shut down macOS cleanly before adopting or moving any virtual disk.'
+$coreRoot = Split-Path $PSScriptRoot -Parent
+$repoRoot = Split-Path $coreRoot -Parent
+$workDir  = Join-Path $coreRoot 'work'
+$poolDir  = Join-Path $repoRoot 'disks'
+$regPath  = Join-Path $poolDir 'disks.json'
+
+# Refuse if an active SVMetal session is running
+$sessPath = Join-Path $workDir 'active-session.json'
+if (Test-Path -LiteralPath $sessPath) {
+  try {
+    $s = Get-Content -Raw -Encoding UTF8 -LiteralPath $sessPath | ConvertFrom-Json
+    if ([int]$s.qemu_pid -gt 0 -and (Get-Process -Id ([int]$s.qemu_pid) -ErrorAction SilentlyContinue)) {
+      throw "SVMetal QEMU session $($s.session_id) (PID=$($s.qemu_pid)) is active! Shut down macOS cleanly before touching any virtual disk."
+    }
+  } catch [System.Management.Automation.RuntimeException] { throw } catch {}
 }
 
-$hf2Root = Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent
-$devRoot = Split-Path $hf2Root -Parent
-$v91Ti   = Join-Path $devRoot 'v0791\work\sv076\ti'
-$hf2Ti   = Join-Path $hf2Root 'work\sv076\ti'
-$v91Disk = Join-Path $v91Ti 'instance\Tahoe-5060Ti.qcow2'
-$hf2Disk = Join-Path $hf2Ti 'instance\Tahoe-5060Ti.qcow2'
-$imgTool = Join-Path $hf2Ti 'fixed\qemu\bin\qemu-img.exe'
-
-if ($RevertToV0791) {
-  if (!(Test-Path $hf2Disk)) { throw "No disk present in v080 to revert: $hf2Disk" }
-  if (Test-Path $v91Disk) { throw "Destination disk already exists in v0791: $v91Disk (refusing to overwrite)" }
-  Write-Output "[1/2] Moving Tahoe-5060Ti.qcow2 back to v0791 (atomic same-volume move)..."
-  Move-Item -LiteralPath $hf2Disk -Destination $v91Disk
-  Remove-Item -LiteralPath "$hf2Ti\compare.log","$hf2Ti\disk.info","$hf2Ti\disk-check.json" -ErrorAction SilentlyContinue
-  Write-Output "[2/2] Running offline read-only qemu-img check on $v91Disk..."
-  & $imgTool check -f qcow2 --output=json $v91Disk
-  if ($LASTEXITCODE -ne 0) { throw "qemu-img check failed with exit code $LASTEXITCODE" }
-  Write-Output "REVERT PASS: Disk restored to $v91Disk"
-  exit 0
+$srcFull = [System.IO.Path]::GetFullPath($SourceDiskPath)
+if (!(Test-Path -LiteralPath $srcFull)) { throw "Source disk not found: $srcFull" }
+if ($srcFull -match '\\baseline\\|\\archives\\|\\evidence\\|^G:\\') {
+  throw "Refused protected read-only disk path: $srcFull"
 }
 
-if (Test-Path $hf2Disk) {
-  Write-Output "v080 already owns its disk: $hf2Disk"
-  & $imgTool check -f qcow2 --output=json $hf2Disk
-  exit $LASTEXITCODE
+# Verify QCOW2 magic header ('QFI\xfb')
+$hdr = [byte[]]::new(4)
+$fs = [System.IO.File]::OpenRead($srcFull)
+try { $read = $fs.Read($hdr, 0, 4) } finally { $fs.Dispose() }
+if ($read -lt 4 -or $hdr[0] -ne 0x51 -or $hdr[1] -ne 0x46 -or $hdr[2] -ne 0x49 -or $hdr[3] -ne 0xFB) {
+  throw "File is not a valid QCOW2 image (missing QFI header): $srcFull"
 }
 
-if (!(Test-Path $v91Disk)) {
-  throw "Source disk not found at $v91Disk. Run Prepare-GuestDisk.ps1 instead to cold-copy from baseline."
+$qemuImg = Join-Path $workDir 'qemu\bin\qemu-img.exe'
+if (Test-Path -LiteralPath $qemuImg) {
+  Write-Output "[1/3] Running offline read-only qemu-img check on $srcFull..."
+  $chkOut = & $qemuImg check -f qcow2 --output=json $srcFull
+  if ($LASTEXITCODE -ne 0) { throw "Offline qemu-img check failed ($LASTEXITCODE): $chkOut" }
+  New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $workDir 'disk-check.json'), ($chkOut -join "`r`n"), [System.Text.UTF8Encoding]::new($false))
+} else {
+  Write-Warning "qemu-img.exe not found at $qemuImg; skipping offline qemu-img check."
 }
 
-Write-Output "[1/3] Running pre-move offline read-only qemu-img check on $v91Disk..."
-& $imgTool check -f qcow2 --output=json $v91Disk | Set-Content "$hf2Ti\disk-check.json" -Encoding UTF8
-if ($LASTEXITCODE -ne 0) { throw "Pre-move qemu-img check failed with exit code $LASTEXITCODE" }
+$targetDisk = $srcFull
+New-Item -ItemType Directory -Path $poolDir -Force | Out-Null
+if ($MoveToDiskPool) {
+  $dest = Join-Path $poolDir 'macOS-Daily.qcow2'
+  if ((Test-Path -LiteralPath $dest) -and ($dest -ne $srcFull)) {
+    throw "Destination disk already exists: $dest (refusing to overwrite)"
+  }
+  if ($dest -ne $srcFull) {
+    Write-Output "[2/3] Moving $srcFull -> $dest..."
+    Move-Item -LiteralPath $srcFull -Destination $dest
+  }
+  $targetDisk = $dest
+}
 
-Write-Output "[2/3] Moving Tahoe-5060Ti.qcow2 -> $hf2Disk (atomic zero-copy NTFS move)..."
-Move-Item -LiteralPath $v91Disk -Destination $hf2Disk
-& attrib.exe -R $hf2Disk
+if ($CreateSnapshot -and (Test-Path -LiteralPath $qemuImg)) {
+  $snapName = 'pre-adopt-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+  Write-Output "Creating offline QCOW2 snapshot '$snapName'..."
+  & $qemuImg snapshot -c $snapName $targetDisk
+  if ($LASTEXITCODE -ne 0) { throw "qemu-img snapshot failed ($LASTEXITCODE)" }
+}
 
-Write-Output "[3/3] Recording qemu-img info & readiness markers..."
-& $imgTool info $hf2Disk | Set-Content "$hf2Ti\disk.info" -Encoding UTF8
-Set-Content -Path "$hf2Ti\compare.log" -Value 'Images are identical.' -Encoding ASCII
-Write-Output "ADOPT PASS: $hf2Disk ready (0 extra GB used; preserves hotfix.1 clipboard, SVDrop, proxy & apps)."
-Write-Output "To roll back at any time (when VM is off): powershell -File Adopt-GuestDisk.ps1 -RevertToV0791"
+Write-Output "[3/3] Updating unified disk registry $regPath..."
+$reg = [ordered]@{
+  activeDailyDiskId = $DiskId
+  disks = @(
+    [ordered]@{
+      id = $DiskId
+      displayName = $DisplayName
+      path = $targetDisk
+      format = 'qcow2'
+      role = 'daily'
+      read_only = $false
+      compatibleCores = @('v0.8.2')
+      notes = 'User-registered daily macOS disk'
+    }
+  )
+}
+[System.IO.File]::WriteAllText($regPath, (($reg | ConvertTo-Json -Depth 5) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
+Write-Output "ADOPT PASS: Registered $targetDisk as active disk '$DiskId'."

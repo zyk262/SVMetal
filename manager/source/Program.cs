@@ -194,13 +194,16 @@ namespace SVMetalManager
                         var rRes = http.SendAsync(reqRes).Result;
                         if ((int)rRes.StatusCode != 200) throw new Exception("Command result post failed");
 
-                        // 7. Bundle manifest & SHA-256 file download + path traversal rejection
+                        // 7. Bundle manifest & SHA-256 file download + path traversal rejection (verify ALL public guest scripts!)
                         var reqMan = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/api/v1/bundle/manifest");
                         reqMan.Headers.Add("X-SVMetal-Token", token);
                         var rMan = http.SendAsync(reqMan).Result;
                         string manBody = rMan.Content.ReadAsStringAsync().Result;
-                        if ((int)rMan.StatusCode != 200 || !manBody.Contains("svguest-agent.pl"))
-                            throw new Exception("Bundle manifest failed");
+                        foreach (string mustHave in new[] { "svguest-agent.pl", "svclip-agent.pl", "svdrop-agent.pl", "svshare-mount.sh", "svproxy.sh" })
+                        {
+                            if ((int)rMan.StatusCode != 200 || !manBody.Contains(mustHave))
+                                throw new Exception($"Bundle manifest missing required guest file: {mustHave}");
+                        }
 
                         var reqTrav = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/api/v1/bundle/file/..%2F..%2Fwindows.ini");
                         reqTrav.Headers.Add("X-SVMetal-Token", token);
@@ -214,11 +217,20 @@ namespace SVMetalManager
                         if ((int)rFile.StatusCode != 200 || rFile.Content.ReadAsByteArrayAsync().Result.Length < 4000)
                             throw new Exception("Bundle file download failed");
 
-                        // 8. Protected disk path guard verification (generic synthetic paths)
+                        // 8. Protected disk path guard, OSK log redaction, & PID creation-time identity verification
                         if (!DiskManagerService.IsProtectedReadOnlyPath(@"C:\SVMetal\baseline\v0.7.6\work\instance\macOS.qcow2"))
                             throw new Exception("DiskManagerService failed to block baseline path!");
                         if (!DiskManagerService.IsProtectedReadOnlyPath(@"X:\SVMetal\archives\KnownGood\macOS.qcow2"))
                             throw new Exception("DiskManagerService failed to block archive path!");
+                        string scrubbedOsk = ManagerLogger.Scrub("-device isa-applesmc,osk=synthetic-secret-64-bytes-test");
+                        if (scrubbedOsk.Contains("synthetic-secret"))
+                            throw new Exception("ManagerLogger failed to scrub Apple SMC OSK!");
+                        int myPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+                        long myFt = VmIdentityService.GetProcessStartFileTimeUtc(myPid);
+                        if (myFt <= 0 || !VmIdentityService.IsProcessAliveWithStartTime(myPid, myFt))
+                            throw new Exception("VmIdentityService failed to verify current process creation time!");
+                        if (VmIdentityService.IsProcessAliveWithStartTime(myPid, myFt - 600000000L))
+                            throw new Exception("VmIdentityService failed to reject mismatched start_filetime (PID reuse guard)!");
 
                         string outPath = Path.Combine(controller.ManagerRoot, $"tests\\hub-self-test-report-v{controller.Config.ManagerVersion}.json");
                         JsonHelper.WriteJsonFile(outPath, new Dictionary<string, object>
@@ -230,9 +242,11 @@ namespace SVMetalManager
                             ["whitelistRejectedExecShell"] = true,
                             ["whitelistRejectedPathTraversal"] = true,
                             ["simulatedTelemetryLoopPass"] = true,
-                            ["bundleManifestAndDownloadPass"] = true,
+                            ["bundleManifestAllGuestScriptsPass"] = true,
                             ["bundlePathTraversalRejected"] = true,
                             ["protectedDiskGuardsPass"] = true,
+                            ["oskLogRedactionPass"] = true,
+                            ["pidStartTimeIdentityGuardPass"] = true,
                             ["proxyAutoDetectNote"] = controller.GuestHub.ProxyDetectNote,
                             ["result"] = "PASS"
                         });

@@ -18,12 +18,12 @@ This document audits every third-party software dependency used by SVMetal Core 
 | **Python 3 Standard Library** | Python Software Foundation | `PSF-2.0` | **No** (user-installed Python 3.10+) | Core scripts use Python stdlib only (`ctypes`, `http.server`, `socket`, `tkinter`, etc.), zero third-party pip packages required. |
 | **macOS System Perl / POSIX / CoreAudio / AppKit** | Apple macOS OS Component | Apple Proprietary OS | **No** (already present inside user's licensed macOS) | Guest enhancement scripts invoke only built-in macOS tools (`perl`, `pbcopy`/`pbpaste`, `networksetup`, `launchctl`, `osascript`); zero Xcode CLT required. |
 
-## 2. Why SVMetal Manager (`manager/`) Can Independently Use MIT
+## 2. Licensing Boundary Between SVMetal Manager (`manager/`) and Upstream Copyleft Components
 
-A dedicated legal review confirms that **SVMetal Manager (`manager/`) is suitable for the MIT License**:
+The following engineering architecture underpins SVMetal Manager's choice of the MIT License (this is a technical boundary description, **not formal legal advice**):
 1. **Strict Process & IPC Boundary**: Manager is written from scratch in C# WPF (.NET Framework 4.8). It does **not** link against, compile with, or statically/dynamically embed any GPL/LGPL libraries from QEMU, Reims vGPU, or Metal2Vulkan.
 2. **Arm's-Length Interaction Only**: Manager invokes external PowerShell/Python launchers, reads/writes JSON profile files, communicates with QEMU via local QMP JSON sockets, and talks to the macOS guest enhancement agent via loopback HTTP (`127.0.0.1`).
-3. **Zero Copyleft Contamination**: Under GPL-2.0 / LGPL-3.0, executing a separate program via `Process.Start` and exchanging structured JSON/text files across process boundaries constitutes an "aggregate", not a single combined derivative work.
+3. **Separate Executables**: Executing external programs via `Process.Start` and exchanging structured JSON/text files across process boundaries keeps Manager separate from the GPL/LGPL binaries. Downstream redistributors remain responsible for their own legal compliance review.
 4. **Clear Boundary with `core/patches/`**: All patches modifying `reims-vgpu` or `metal2vulkan` live exclusively under `core/patches/` and retain their upstream `GPL-2.0-or-later OR LGPL-3.0-or-later` license.
 
 ## 3. Binary Redistribution Policy for GitHub Releases

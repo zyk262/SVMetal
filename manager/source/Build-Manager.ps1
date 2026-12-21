@@ -12,22 +12,22 @@ $icoPath = Join-Path $mgrRoot 'assets\svmetal-manager.ico'
 $manPath = Join-Path $srcRoot 'app.manifest'
 
 $cscCandidates = @(
-  'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe',
-  'C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\Roslyn\csc.exe',
-  'C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\Roslyn\csc.exe',
-  'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe',
-  'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe',
-  'C:\Program Files\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe'
+  "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe",
+  "${env:ProgramFiles}\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\Roslyn\csc.exe",
+  "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\Roslyn\csc.exe",
+  "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe",
+  "${env:ProgramFiles(x86)}\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe",
+  "${env:ProgramFiles}\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\Roslyn\csc.exe"
 )
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-if (Test-Path $vswhere) {
+if (Test-Path -LiteralPath $vswhere) {
   $inst = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath 2>$null
-  if ($inst) { $cscCandidates = @("$inst\MSBuild\Current\Bin\Roslyn\csc.exe") + $cscCandidates }
+  if ($inst) { $cscCandidates = @((Join-Path $inst 'MSBuild\Current\Bin\Roslyn\csc.exe')) + $cscCandidates }
 }
-$csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+$csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $csc) { throw 'Roslyn csc.exe not found. Install Visual Studio 2022 / Build Tools with .NET desktop build tools.' }
 
-$fx = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
+$fx = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319'
 $refs = @(
   "$fx\mscorlib.dll",
   "$fx\System.dll",

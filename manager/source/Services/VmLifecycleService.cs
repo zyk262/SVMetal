@@ -48,8 +48,8 @@ namespace SVMetalManager.Services
         }
 
         /// <summary>
-        /// Re-detects running QEMU / STOP lock / disk state on Manager startup or Core version switch.
-        /// Guarantees restarting Manager re-attaches cleanly to an already-running VM without disturbing it!
+        /// Re-detects verified SVMetal QEMU session (via active-session.json PID + creation FILETIME),
+        /// STOP lock, and disk readiness without ever hijacking unrelated third-party QEMU processes.
         /// </summary>
         public VmState ReconcileState(ICoreAdapter adapter)
         {
@@ -64,16 +64,13 @@ namespace SVMetalManager.Services
                 SetState(VmState.SecurityLocked, "存在 STOP.txt 安全保护锁，禁止启动");
                 return State;
             }
-            bool qemuAlive = Process.GetProcessesByName("qemu-system-x86_64").Length > 0;
-            if (qemuAlive)
+            if (VmIdentityService.TryGetActiveSession(rt.TiWorkPath, out var activeSess))
             {
-                int pid = Process.GetProcessesByName("qemu-system-x86_64")[0].Id;
-                SetState(VmState.Running, $"已接管运行中的 QEMU 进程 (PID {pid})");
+                SetState(VmState.Running, $"已接管运行中的 SVMetal 会话 {activeSess.SessionId} (PID {activeSess.QemuPid})");
                 return State;
             }
             if (State == VmState.Running || State == VmState.Stopping)
             {
-                // Detect whether VM exited cleanly or abnormally
                 string latest = adapter.GetLatestRunDir();
                 bool bad = false;
                 if (!string.IsNullOrEmpty(latest))
@@ -82,8 +79,12 @@ namespace SVMetalManager.Services
                     string exitP = Path.Combine(latest, "exit.txt");
                     if (File.Exists(exitP))
                     {
-                        string t = File.ReadAllText(exitP).Trim();
-                        if (!t.StartsWith("0 ")) bad = true;
+                        try
+                        {
+                            string t = VmIdentityService.ReadAllTextShared(exitP).Trim();
+                            if (!t.StartsWith("0 ")) bad = true;
+                        }
+                        catch { }
                     }
                 }
                 if (bad)
@@ -94,7 +95,7 @@ namespace SVMetalManager.Services
             }
             if (!rt.DiskReady)
             {
-                SetState(VmState.Unprepared, "独立虚拟磁盘尚未冷复制（支持无盘 Firmware，启动真实 macOS 前请先准备磁盘）");
+                SetState(VmState.Unprepared, "独立虚拟磁盘尚未准备（支持无盘 Firmware，启动真实 macOS 前请先配置或准备磁盘）");
                 return State;
             }
             SetState(VmState.Stopped, "虚拟机已关闭，随时可启动");
@@ -127,11 +128,10 @@ namespace SVMetalManager.Services
                 {
                     WorkingDirectory = rt.TiOutputPath,
                     UseShellExecute = true,
-                    Verb = "runas", // Standard UAC elevation ONLY for the safety monitor
+                    Verb = "runas",
                     WindowStyle = ProcessWindowStyle.Minimized
                 };
                 Process.Start(psi);
-                // Wait up to 12 seconds for guard.alive
                 for (int i = 0; i < 40; i++)
                 {
                     Thread.Sleep(300);
@@ -155,7 +155,8 @@ namespace SVMetalManager.Services
 
         /// <summary>
         /// Runs the complete safe launch pipeline (Check / Firmware / Guest / SafeMode).
-        /// Strictly enforces single-instance QEMU, STOP lock, GPU UUID/idle, memory, and independent monitor.
+        /// Enforces verified single-session SVMetal QEMU identity, disk exclusive lock,
+        /// STOP lock, GPU UUID/idle, dynamic memory margin, and independent monitor.
         /// </summary>
         public async Task<(bool ok, string message)> LaunchAsync(ICoreAdapter adapter, string mode, bool safeMode720p = false)
         {
@@ -163,8 +164,8 @@ namespace SVMetalManager.Services
             if (rt.Manifest.IsReadOnlyBaseline || !rt.Manifest.AllowLaunch)
                 return (false, $"禁止启动冻结基线 {rt.Manifest.Id}，请切换至独立开发版本。");
 
-            if (Process.GetProcessesByName("qemu-system-x86_64").Length > 0)
-                return (false, "检测到 QEMU 已在运行中，已阻止重复启动。");
+            if (VmIdentityService.TryGetActiveSession(rt.TiWorkPath, out var existingSess))
+                return (false, $"检测到 SVMetal 会话 {existingSess.SessionId} (PID {existingSess.QemuPid}) 已在运行中，已阻止重复启动。");
 
             if (File.Exists(Path.Combine(rt.TiWorkPath, "STOP.txt")))
             {
@@ -177,17 +178,11 @@ namespace SVMetalManager.Services
                 if (!File.Exists(rt.DiskPath))
                 {
                     SetState(VmState.Unprepared, $"缺少可写虚拟磁盘：{rt.DiskPath}");
-                    return (false, "尚未准备或关联虚拟磁盘，请先前往「磁盘管理」执行零复制迁移或冷复制。");
+                    return (false, "尚未准备或关联虚拟磁盘，请先前往「磁盘管理」准备或关联磁盘。");
                 }
-                string lockPath = rt.DiskPath + ".svmetal.lock";
-                if (File.Exists(lockPath))
+                if (VmIdentityService.IsDiskLockActivelyHeld(rt.DiskPath, out string lockHolder))
                 {
-                    string lockTxt = "";
-                    try { lockTxt = File.ReadAllText(lockPath, Encoding.UTF8).Trim(); } catch { }
-                    if (Process.GetProcessesByName("qemu-system-x86_64").Length > 0)
-                    {
-                        return (false, $"磁盘独占写锁生效中 ({lockTxt})，严禁多个 QEMU 实例并发写入同一虚拟磁盘！");
-                    }
+                    return (false, $"磁盘独占写锁生效中 ({lockHolder})，严禁多个 QEMU 实例并发写入同一虚拟磁盘！");
                 }
             }
 
@@ -195,7 +190,6 @@ namespace SVMetalManager.Services
             var snap = await Task.Run(() => _telemetry.SampleNowSync());
             var audit = _security.RunFullAudit(adapter, snap, requireDiskAndMonitor: true);
 
-            // Auto-prompt UAC for independent admin monitor if that's the only missing gate
             if (!SecurityService.IsMonitorAlive(rt.TiWorkPath, out _))
             {
                 bool monOk = await Task.Run(() => LaunchIndependentAdminMonitor(adapter));
@@ -218,21 +212,21 @@ namespace SVMetalManager.Services
                 await Task.Run(() => adapter.ResetToSafe720p());
             }
 
-            // Ensure passing Check & Firmware evidence exists before Guest launch
+            // Ensure valid fingerprinted Check & Firmware evidence exists before Guest launch
             if (mode == "Guest")
             {
                 var prof = adapter.ReadProfile();
-                string chk = Path.Combine(rt.TiWorkPath, "passed-Check.txt");
-                string fwHz = Path.Combine(rt.TiWorkPath, $"passed-A-{prof.GuestMode}-{prof.RefreshHz}hz.txt");
-                string fwLegacy = Path.Combine(rt.TiWorkPath, $"passed-A-{prof.GuestMode}.txt");
-                bool fwOk = File.Exists(fwHz) || (prof.RefreshHz == 60 && File.Exists(fwLegacy));
-                if (!File.Exists(chk))
+                string targetUuid = snap?.GpuUuid ?? "";
+                if (!VmIdentityService.ValidatePassMarker(rt.TiWorkPath, rt.TiOutputPath, "passed-Check.txt", targetUuid, out string chkWhy))
                 {
+                    _logger.Info("Lifecycle", $"Check 标记失效或不存在（{chkWhy}），自动重新执行 Check...");
                     var rChk = await RunNvModeQuietAsync(adapter, "Check");
                     if (!rChk.ok) return rChk;
                 }
-                if (!fwOk)
+                string fwName = $"passed-A-{prof.GuestMode}-{prof.RefreshHz}hz.txt";
+                if (!VmIdentityService.ValidatePassMarker(rt.TiWorkPath, rt.TiOutputPath, fwName, targetUuid, out string fwWhy))
                 {
+                    _logger.Info("Lifecycle", $"Firmware 标记失效或不存在（{fwWhy}），自动重新执行 Firmware...");
                     var rFw = await RunNvModeQuietAsync(adapter, "Firmware");
                     if (!rFw.ok) return rFw;
                 }
@@ -242,24 +236,15 @@ namespace SVMetalManager.Services
             SetState(VmState.Starting, $"正通过 Medium Integrity 令牌启动 {rt.Manifest.Id} ({mode})...");
             if (mode == "Guest")
             {
-                // Start Guest via NVIDIA-Mode.cmd Guest (medium integrity, drops admin token cleanly)
-                string nvCmd = Path.Combine(rt.TiOutputPath, "NVIDIA-Mode.cmd");
-                var psi = new ProcessStartInfo("cmd.exe", $"/c \"\"{nvCmd}\" Guest\"")
-                {
-                    WorkingDirectory = rt.TiOutputPath,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                Process.Start(psi);
+                StartLauncherProcess(rt.TiOutputPath, "Guest", quiet: false);
 
-                // Wait up to 20s for QEMU process to appear
                 bool appeared = await Task.Run(() =>
                 {
                     for (int i = 0; i < 50; i++)
                     {
                         Thread.Sleep(400);
                         if (File.Exists(Path.Combine(rt.TiWorkPath, "STOP.txt"))) return false;
-                        if (Process.GetProcessesByName("qemu-system-x86_64").Length > 0) return true;
+                        if (VmIdentityService.TryGetActiveSession(rt.TiWorkPath, out _)) return true;
                     }
                     return false;
                 });
@@ -270,7 +255,7 @@ namespace SVMetalManager.Services
                     return (true, "虚拟机已通过 Medium Integrity 通道启动。");
                 }
                 ReconcileState(adapter);
-                return (false, "未在 20 秒内检测到 QEMU 进程，请检查「日志中心」与 permission-Guest.log。");
+                return (false, "未在 20 秒内检测到已认证的 SVMetal 会话，请检查「日志中心」与 permission-Guest.log。");
             }
             else
             {
@@ -278,20 +263,48 @@ namespace SVMetalManager.Services
             }
         }
 
-        private async Task<(bool ok, string message)> RunNvModeQuietAsync(ICoreAdapter adapter, string mode)
+        private static void StartLauncherProcess(string tiOutputPath, string mode, bool quiet)
         {
-            var rt = adapter.Runtime;
-            string nvCmd = Path.Combine(rt.TiOutputPath, "NVIDIA-Mode.cmd");
-            string permLog = Path.Combine(rt.TiOutputPath, $"permission-{mode}.log");
-            int prevLines = File.Exists(permLog) ? File.ReadAllLines(permLog).Length : 0;
-
-            var psi = new ProcessStartInfo("cmd.exe", $"/c \"\"{nvCmd}\" {mode} Quiet\"")
+            // Prefer launching PowerShell directly with Standard-NVIDIA.ps1 (Unicode/spaces/non-C drive safe),
+            // falling back to NVIDIA-Mode.cmd if Standard-NVIDIA.ps1 is absent.
+            string stdPs1 = Path.Combine(tiOutputPath, "Standard-NVIDIA.ps1");
+            if (File.Exists(stdPs1))
             {
-                WorkingDirectory = rt.TiOutputPath,
+                string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+                string qArg = quiet ? " -Quiet" : "";
+                var psi = new ProcessStartInfo(ps, $"-NoProfile -ExecutionPolicy Bypass -File \"{stdPs1}\" -Mode {mode}{qArg}")
+                {
+                    WorkingDirectory = tiOutputPath,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                Process.Start(psi);
+                return;
+            }
+            string nvCmd = Path.Combine(tiOutputPath, "NVIDIA-Mode.cmd");
+            if (!File.Exists(nvCmd))
+                throw new FileNotFoundException("未找到 Standard-NVIDIA.ps1 或 NVIDIA-Mode.cmd", stdPs1);
+            string qCmd = quiet ? " Quiet" : "";
+            var psiCmd = new ProcessStartInfo("cmd.exe", $"/c \"\"{nvCmd}\" {mode}{qCmd}\"")
+            {
+                WorkingDirectory = tiOutputPath,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
-            Process.Start(psi);
+            Process.Start(psiCmd);
+        }
+
+        private async Task<(bool ok, string message)> RunNvModeQuietAsync(ICoreAdapter adapter, string mode)
+        {
+            var rt = adapter.Runtime;
+            string permLog = Path.Combine(rt.TiOutputPath, $"permission-{mode}.log");
+            int prevLines = 0;
+            if (File.Exists(permLog))
+            {
+                try { prevLines = VmIdentityService.ReadAllTextShared(permLog).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Length; } catch { }
+            }
+
+            StartLauncherProcess(rt.TiOutputPath, mode, quiet: true);
 
             return await Task.Run(() =>
             {
@@ -307,7 +320,7 @@ namespace SVMetalManager.Services
                     if (File.Exists(permLog))
                     {
                         string[] lines;
-                        try { lines = File.ReadAllLines(permLog); } catch { continue; }
+                        try { lines = VmIdentityService.ReadAllTextShared(permLog).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries); } catch { continue; }
                         if (lines.Length > prevLines)
                         {
                             for (int i = prevLines; i < lines.Length; i++)
@@ -332,39 +345,42 @@ namespace SVMetalManager.Services
         }
 
         /// <summary>
-        /// Graceful shutdown via ACPI / QMP system_powerdown (never force-kills QEMU by default!).
+        /// Graceful shutdown targeting ONLY the verified SVMetal QEMU session (PID + creation FILETIME + QMP port).
+        /// Never shuts down unrelated QEMU processes and never force-kills QEMU by default.
         /// </summary>
         public async Task<(bool ok, string message)> RequestGracefulShutdownAsync(ICoreAdapter adapter)
         {
-            var procs = Process.GetProcessesByName("qemu-system-x86_64");
-            if (procs.Length == 0)
+            var rt = adapter.Runtime;
+            if (!VmIdentityService.TryGetActiveSession(rt.TiWorkPath, out var sess))
             {
                 ReconcileState(adapter);
-                return (true, "虚拟机当前未运行。");
+                return (true, "当前未检测到运行中的 SVMetal 虚拟机实例。");
             }
-            SetState(VmState.Stopping, "正在向客体发送 ACPI / QMP 优雅关机请求...");
+            SetState(VmState.Stopping, $"正在向会话 {sess.SessionId} (PID {sess.QemuPid}) 发送 ACPI / QMP 优雅关机请求...");
 
-            // Locate active QMP TCP port from latest run's cmd.json
-            int qmpPort = FindLatestQmpPort(adapter);
+            int qmpPort = sess.QmpPort > 0 ? sess.QmpPort : FindLatestQmpPort(adapter);
             if (qmpPort > 0)
             {
                 bool sent = await Task.Run(() => TrySendQmpCommand(qmpPort, "system_powerdown"));
                 if (sent)
                 {
-                    _logger.Info("Lifecycle", $"已通过本地 QMP (127.0.0.1:{qmpPort}) 发送 system_powerdown");
+                    _logger.Info("Lifecycle", $"已通过本地 QMP (127.0.0.1:{qmpPort}) 向会话 {sess.SessionId} 发送 system_powerdown");
                     return (true, $"已通过 QMP (127.0.0.1:{qmpPort}) 发送 ACPI 正常关机信号，等待 macOS 客体完成关机（绝不默认强杀进程）。");
                 }
             }
 
-            // Fallback: send WM_CLOSE to QEMU SDL window so Reims shows graceful Turn Off prompt without force-killing
+            // Fallback: send WM_CLOSE ONLY to the verified SVMetal QEMU PID
             try
             {
-                foreach (var p in procs)
+                using (var p = Process.GetProcessById(sess.QemuPid))
                 {
-                    if (p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow();
-                    p.Dispose();
+                    if (VmIdentityService.IsProcessAliveWithStartTime(sess.QemuPid, sess.QemuStartFileTime) &&
+                        p.MainWindowHandle != IntPtr.Zero)
+                    {
+                        p.CloseMainWindow();
+                    }
                 }
-                return (true, "已向虚拟机窗口发送正常关闭请求（请在 macOS 内执行关机或确认关闭弹窗；管理器不会强制结束 QEMU）。");
+                return (true, $"已向 SVMetal 会话 {sess.SessionId} (PID {sess.QemuPid}) 窗口发送正常关闭请求（管理器不会强制结束 QEMU）。");
             }
             catch (Exception ex)
             {
@@ -380,7 +396,7 @@ namespace SVMetalManager.Services
             if (!File.Exists(cmdPath)) return 0;
             try
             {
-                string raw = File.ReadAllText(cmdPath, Encoding.UTF8);
+                string raw = VmIdentityService.ReadAllTextShared(cmdPath);
                 var m = Regex.Match(raw, @"tcp:127\.0\.0\.1:(\d+)");
                 if (m.Success && int.TryParse(m.Groups[1].Value, out int port)) return port;
             }
@@ -403,7 +419,7 @@ namespace SVMetalManager.Services
                     using (var sr = new StreamReader(ns, Encoding.UTF8))
                     using (var sw = new StreamWriter(ns, new UTF8Encoding(false)) { AutoFlush = true })
                     {
-                        sr.ReadLine(); // greeting
+                        sr.ReadLine();
                         sw.WriteLine("{\"execute\":\"qmp_capabilities\"}");
                         sr.ReadLine();
                         sw.WriteLine($"{{\"execute\":\"{executeCmd}\"}}");

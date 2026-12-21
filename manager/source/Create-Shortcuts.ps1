@@ -1,4 +1,4 @@
-# SVMetal Manager — Create or Upgrade Windows Desktop Shortcuts (Preserves older release binaries for rollback)
+﻿# SVMetal Manager — Create or Upgrade Windows Desktop Shortcuts (Preserves older release binaries for rollback)
 param(
   [string]$Version = '0.2.4'
 )
