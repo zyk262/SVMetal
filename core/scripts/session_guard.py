@@ -128,7 +128,8 @@ def redact_env_line(key: str, value: str) -> str:
     """Format an environment variable line for env.txt with secrets redacted."""
     if _SECRET_KEY_RE.search(key) or 'OSK' in key.upper():
         return f'{key}=<REDACTED>'
-    return f'{key}={_OSK_RE.sub(r"\1<REDACTED>", value)}'
+    scrubbed = _OSK_RE.sub(r'\1<REDACTED>', value)
+    return f'{key}={scrubbed}'
 
 
 def sha256_file(path: Path) -> str:
