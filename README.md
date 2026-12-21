@@ -74,21 +74,21 @@
 
 ---
 
-## 3. Honest Verification Status (CI vs. Simulation vs. Real GPU vs. Real macOS)
+## 3. Honest Verification Status (CI vs. Simulation vs. Public Alpha.2 Real macOS vs. Internal R&D Reference)
 
-SVMetal strictly separates **GitHub Actions CI checks**, **host/simulation tests**, **real GPU firmware/host tests**, and **real macOS interactive acceptance**:
+SVMetal strictly separates **GitHub Actions CI checks**, **host/simulation tests**, **clean public `v0.8.2-alpha.2` rebuild real-macOS acceptance**, and **earlier internal R&D soak data**. Internal R&D soak duration is **never** attributed to the public `alpha.2` rebuild.
 
-| Area | GitHub Actions CI (No GPU) | Host / Simulation | Real macOS Guest | Notes |
+| Area | GitHub Actions CI (No GPU) | Host / Simulation | Public `v0.8.2-alpha.2` Clean Rebuild (Real macOS) | Notes |
 |---|---|---|---|---|
-| **Static Lint, Privacy Scan, PS 5.1 BOM, Upstream Patch Stack (`0001`–`0003`)** | **PASS** | **PASS** | N/A | Automated on every PR via `windows-latest` (`ci.yml` + `scripts/Audit-PublicRelease.py`). |
-| **Manager Build, Loopback Auth, OTA Bundle, PID Identity & OSK Redaction** | **PASS** (`--hub-self-test`) | **PASS** | **PASS** (R&D v0.2.4) | Verified session identity (`active-session.json` + Win32 `GetProcessTimes`), full 8-file guest bundle, and scrubbed logs. |
-| **Core Stability Guards** (Modern Standby, Incremental Events, 15s Monotonic, PID Reuse, Atomic Disk Lock, Fingerprint Invalidation) | **12/12 PASS** | **12/12 PASS** | **PASS on Live R&D v0.8.2 (2.14+ Hours)** | Live R&D Core `v0.8.2` (`2560×1600 @ 120Hz`, RTX 5060 Ti) ran **2 h 08 min (`7,700 s`)**: 7,221 NVML samples, max `52°C`, max `37.49 W`, `PCIe Replay = 0`, `0` Device Lost, `dsound_errors = 0`, 29 transient `5.0–5.2s` wake delays survived. *Public `alpha.2` clean rebuild has NOT yet been run in a separate real macOS boot test.* |
-| **Display & Scaling** (`720p`/`1080p`/`1440p`/`1600p`, windowed/fullscreen, mouse, 175% DPI) | Patch stack check only | PASS | **PASS** (RTX 5060 Ti) | Peak measured `120.7 FPS` guest new / `120.6 FPS` host unique (`MAILBOX`) on `2560×1600 @ 120Hz`; sustained FPS depends on workload & PCIe/TB4 bandwidth. |
-| **Audio Output** (VirtIO Sound + DirectSound `>= 120ms` ring buffer) | Syntax / param checks | PASS | **PASS** | Stereo 48 kHz system alerts & YouTube verified; microphone disabled by default to prevent Bluetooth HFP fallback. |
-| **Networking, Bidirectional Clipboard (`SVClip`) & Drag-and-Drop (`SVTransfer`)** | **PASS** (`test_svtransfer_e2e.py --ci`, Perl/Bash lint, Tools ISO verify) | **PASS** | **PASS** (Core v0.7.9.1+) | Text UTF-8/Emoji clipboard + single/multi-file/folder drag-drop with SHA-256 verified. |
-| **CoreMIDI / Low-Latency Audio / Logic Pro Compatibility** | Not tested | Host loopback only | **NOT YET VERIFIED** | **Alpha / Pre-Release — Do NOT assume Logic Pro compatibility or pro low-latency audio yet.** |
+| **Static Lint, Privacy Scan, PS 5.1 BOM, Upstream Patch Stack (`0001`–`0003`) & Rust Core Build** | **4/4 PASS** | **PASS** | **PASS** | Cleanly cloned & built from PR #1 source (`reims_vgpu_c.dll`, `SVMetalManager.exe`, `svmetal-tools-v082.iso`) with zero reused internal binaries. |
+| **Core Stability Guards** (Modern Standby, Incremental Events, 15s Monotonic, PID Reuse, Atomic Disk Lock, Fingerprint Invalidation, Python 3.10+) | **12/12 PASS** | **12/12 PASS** | **Short-Run Verified (4m 52s)** | Live `alpha.2` session (`291.86 s`, RTX 5060 Ti, `2560×1600 @ 120Hz`): lock-screen/display-off survived, `0` Device Lost, `0` WATCHDOG, `0` STOP, `PCIe Replay = 0`, `monitor_max_delay = 0.766 s`, clean QMP guest shutdown. **30m / 60m / 120m soak & reboot-persistence remain UNVERIFIED on `alpha.2`.** *(For historical reference only: an earlier internal R&D `v0.8.2` build ran 2 h 08 min / `7,700 s` continuously.)* |
+| **Display & Scaling** (`2560×1600 @ 120Hz`, Window/Fullscreen/Resize, 175% DPI, Manager Telemetry) | Patch stack & build | **PASS** | **PASS** (RTX 5060 Ti) | Real `alpha.2` session observed `2560×1600 @ 120Hz` scanout, dynamic swapchain resize (`MAILBOX`), peak **`120.2 FPS`** guest new / **`120.2 FPS`** host unique, `11,400+` frames presented, `72,757` Metal-to-Vulkan completion handlers (`p99 0.057 ms`). *Explicit macOS System Information **"Metal 3"** UI check remains **UNVERIFIED** on `alpha.2`.* |
+| **Audio Output** (VirtIO Sound + DirectSound `>= 120 ms` ring buffer) | Syntax / param checks | **PASS** | **PASS** | Real `alpha.2` session verified stereo 48 kHz playback (`35,664 B` ring, `51` placements, `dsound_gaps = 0`, `dsound_errors = 0`). |
+| **NAT Networking, Proxy, Bidirectional Clipboard (`SVClip`) & Drag-and-Drop (`SVTransfer`)** | **PASS** (`test_svtransfer_e2e.py --ci`, Perl/Bash lint, Tools ISO verify) | **PASS** | **PASS** | Real `alpha.2` session verified NAT & proxy, bidirectional clipboard (`win->mac` + `mac->win`, 0 plaintext logged), and single-file, multi-file & folder drag-and-drop (`transfer.log` confirmed completed transfers). |
+| **Guest Agent Connection & OTA Update** | **PASS** (`--hub-self-test`) | **PASS** | **UNVERIFIED on `alpha.2`** | Manager Guest Hub started cleanly on `127.0.0.1:18095`; live macOS agent pairing & update were not exercised in the `alpha.2` acceptance session. |
+| **CoreMIDI / Low-Latency Audio / Logic Pro Compatibility** | Not tested | Host loopback only | **NOT YET VERIFIED** | **Alpha / Pre-Release — Do NOT assume Logic Pro compatibility or pro low-latency audio yet.** Planned for Core `v0.9.0` + Manager `v0.3.0`. |
 
-See [docs/VERIFICATION-EVIDENCE.md](docs/VERIFICATION-EVIDENCE.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for complete details.
+See [docs/VERIFICATION-EVIDENCE.md](docs/VERIFICATION-EVIDENCE.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), and [docs/RELEASE-NOTES-v0.8.2-alpha.2.md](docs/RELEASE-NOTES-v0.8.2-alpha.2.md) for complete details.
 
 ---
 
