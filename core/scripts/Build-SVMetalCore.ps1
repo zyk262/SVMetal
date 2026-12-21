@@ -182,6 +182,20 @@ if ($cmakeDirs.Count -gt 0) { $env:PATH = "$($cmakeDirs -join ';');$env:PATH" }
 
 $rustcVer = (& rustc --version 2>$null)
 $cargoVer = (& cargo --version 2>$null)
+
+# Avoid Windows MAX_PATH (260 chars) MSBuild FileTracker error FTK1011 in sdl3-sys CMake TryCompile
+# when the repository is cloned under a deep path (e.g. C:\Users\<name>\Documents\...).
+$prevTargetDir = $env:CARGO_TARGET_DIR
+$effectiveTargetDir = if ($env:CARGO_TARGET_DIR) {
+  $env:CARGO_TARGET_DIR
+} elseif ($reimsDir.Length -gt 55) {
+  Join-Path ([System.IO.Path]::GetTempPath()) 'svm-t'
+} else {
+  Join-Path $reimsDir 'target'
+}
+$env:CARGO_TARGET_DIR = $effectiveTargetDir
+Write-Output "Cargo target dir: $effectiveTargetDir"
+
 Push-Location -LiteralPath $reimsDir
 try {
   $prevEap = $ErrorActionPreference
@@ -192,9 +206,10 @@ try {
   if ($cargoRc -ne 0) { throw "cargo build -p reims-vgpu-c failed ($cargoRc)" }
 } finally {
   Pop-Location
+  if ($null -eq $prevTargetDir) { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue } else { $env:CARGO_TARGET_DIR = $prevTargetDir }
 }
 
-$dllOut = Join-Path $reimsDir 'target\release\reims_vgpu_c.dll'
+$dllOut = Join-Path $effectiveTargetDir 'release\reims_vgpu_c.dll'
 if (!(Test-Path -LiteralPath $dllOut)) { throw "Expected output not found: $dllOut" }
 $dllSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $dllOut).Hash.ToLower()
 $lockFile = Join-Path $reimsDir 'Cargo.lock'
