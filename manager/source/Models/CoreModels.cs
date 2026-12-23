@@ -47,6 +47,7 @@ namespace SVMetalManager.Models
         public bool GuestAgent { get; set; }
         public bool Clipboard { get; set; }
         public bool Network { get; set; }
+        public bool GlobalProxy { get; set; }
         public bool ToolsIso { get; set; }
         public bool AudioSwitch { get; set; }
         public bool Midi { get; set; }
@@ -116,6 +117,8 @@ namespace SVMetalManager.Models
 
         public bool Clipboard { get; set; } = true;
         public bool Network { get; set; } = true;
+        public bool GlobalProxy { get; set; }
+        public string GlobalProxyAddr { get; set; } = "";
         public string NicModel { get; set; } = "virtio-net-pci";
         public string Mac { get; set; } = "52:54:00:aa:bb:cc";
         public bool ToolsIso { get; set; } = true;
@@ -123,11 +126,14 @@ namespace SVMetalManager.Models
         public bool Audio { get; set; } = true;
         public string AudioBackend { get; set; } = "dsound";
         public string AudioDevice { get; set; } = "virtio-sound";
-        public string AudioProfile { get; set; } = "balanced";
+        public string AudioProfile { get; set; } = "studio";
+        public string AudioFormat { get; set; } = "auto";
         public int AudioSampleRate { get; set; } = 48000;
-        public int AudioBufferSamples { get; set; } = 256;
+        public bool AudioAutoSampleRate { get; set; } = true;
+        public int AudioBufferSamples { get; set; } = 512;
         public bool AudioInput { get; set; }
         public bool AudioDiagTrace { get; set; } = true;
+        public string QemuPriority { get; set; } = "above_normal";
 
         public bool Midi { get; set; }
         public int MidiPort { get; set; } = 5004;
@@ -149,9 +155,9 @@ namespace SVMetalManager.Models
 
     public class ManagerConfig
     {
-        public string ManagerVersion { get; set; } = "0.2.4";
+        public string ManagerVersion { get; set; } = "0.2.6";
         public string SvmetalRoot { get; set; } = ""; // auto-resolved relative to Manager executable
-        public string SelectedCoreId { get; set; } = "v0.8.2";
+        public string SelectedCoreId { get; set; } = "v0.8.4.1";
         public string Theme { get; set; } = "Dark"; // Dark | Light
         public int TelemetryIntervalMs { get; set; } = 1000;
         public bool MinimizeToTrayOnClose { get; set; } = true;
@@ -334,6 +340,14 @@ namespace SVMetalManager.Models
         public float AudioSessionPeak { get; set; }
         public bool AudioCaptureBtHfpRisk { get; set; }
         public string AudioCaptureEndpointName { get; set; } = "";
+        public string AudioDefaultCaptureName { get; set; } = "不可用";
+        public string AudioDefaultCaptureMixFormat { get; set; } = "不可用";
+        public double AudioDefaultCaptureVolumePct { get; set; }
+        public bool AudioDefaultCaptureMuted { get; set; }
+        public float AudioDefaultCapturePeak { get; set; }
+        public bool AudioMicPrivacyAllowed { get; set; } = true;
+        public bool AudioCaptureSessionFound { get; set; }
+        public string AudioCaptureSessionState { get; set; } = "无会话";
         public int? AudioDsoBufferBytes { get; set; }
         public string AudioDsoWaveFormat { get; set; } = "N/A";
         public int? AudioDsoGaps { get; set; }
@@ -401,10 +415,30 @@ namespace SVMetalManager.Models
         public string StatusNote { get; set; } = "";
     }
 
+    public class GlobalProxyLiveStatus
+    {
+        public bool Supported { get; set; }
+        public bool Enabled { get; set; }
+        public bool NetworkEnabled { get; set; }
+        public bool VmRunning { get; set; }
+        public bool GatewayRunning { get; set; }
+        public bool QemuConnected { get; set; }
+        public string State { get; set; } = "disabled"; // disabled | connected | blocked_proxy_down | ready_connected | ready_proxy_down | unsupported
+        public string StatusBadge { get; set; } = "已关闭";
+        public string Detail { get; set; } = "";
+        public string ActiveProxy { get; set; } = "";
+        public string ActiveProxyName { get; set; } = "";
+        public long ActiveTcp { get; set; }
+        public long ActiveUdp { get; set; }
+        public long TotalDns { get; set; }
+        public long BlockedTotal { get; set; }
+    }
+
     public class NetworkDiagnosticReport
     {
         public DateTime CheckedAt { get; set; } = DateTime.Now;
         public bool NetworkEnabled { get; set; }
+        public GlobalProxyLiveStatus GlobalProxyStatus { get; set; } = new GlobalProxyLiveStatus();
         public string NicModel { get; set; } = "";
         public string MacAddress { get; set; } = "";
         public string ExpectedGuestIp { get; set; } = "10.0.2.15 (QEMU SLIRP DHCP)";

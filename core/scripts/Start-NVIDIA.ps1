@@ -150,10 +150,16 @@ $audioBackend = if ($prof.audio_backend) { [string]$prof.audio_backend } else { 
 if ($audioBackend -cnotin 'dsound','wav','none') { throw "Unsupported audio_backend: $audioBackend" }
 $audioDevice = if ($prof.audio_device) { [string]$prof.audio_device } else { 'virtio-sound' }
 if ($audioDevice -cnotin 'virtio-sound','usb-audio','hda','hybrid') { throw "Unsupported audio_device: $audioDevice" }
-$audioProfile = if ($prof.audio_profile) { [string]$prof.audio_profile } else { 'balanced' }
-if ($audioProfile -cnotin 'low-latency','balanced','stable') { throw "Unsupported audio_profile: $audioProfile" }
-$audioRate = if ($prof.audio_sample_rate) { [int]$prof.audio_sample_rate } else { 48000 }
-if ($audioRate -notin 44100,48000) { throw "Unsupported audio_sample_rate: $audioRate" }
+$audioProfile = if ($prof.audio_profile) { [string]$prof.audio_profile } else { 'studio' }
+if ($audioProfile -cnotin 'low-latency','balanced','stable','studio') { throw "Unsupported audio_profile: $audioProfile" }
+$audioFormat = if ($prof.audio_format) { ([string]$prof.audio_format).ToLower() } else { 'auto' }
+if ($audioFormat -cnotin 'auto','f32','s16') { throw "Unsupported audio_format: $audioFormat" }
+$audioAutoRate = if ($null -ne $prof.audio_auto_sample_rate) { [bool]$prof.audio_auto_sample_rate } else { $false }
+$audioRateRaw = if ($audioAutoRate) { 'auto' } elseif ($null -ne $prof.audio_sample_rate) { [string]$prof.audio_sample_rate } else { 'auto' }
+if ($audioRateRaw -cnotin 'auto','44100','48000') { throw "Unsupported audio_sample_rate: $audioRateRaw" }
+$audioRate = $audioRateRaw
+$qemuPriority = if ($prof.qemu_priority) { ([string]$prof.qemu_priority).ToLower() } else { 'above_normal' }
+if ($qemuPriority -cnotin 'normal','above_normal') { throw "Unsupported qemu_priority: $qemuPriority" }
 $audioBuf = if ($prof.audio_buffer_samples) { [int]$prof.audio_buffer_samples } else { 256 }
 if ($audioBuf -notin 64,128,256,512) { throw "Unsupported audio_buffer_samples: $audioBuf" }
 $midiPort = if ($prof.midi_port) { [int]$prof.midi_port } else { 5004 }
@@ -204,14 +210,19 @@ $env:SV077_GUEST_SCALE = $gScale
 $env:SV077_RESIZE_DEBOUNCE_MS = [string]([int]$prof.resize_debounce_ms)
 $env:SV077_CLIPBOARD = if ($prof.clipboard) { '1' } else { '0' }
 $env:SV078_NETWORK = if ($prof.network) { '1' } else { '0' }
+$env:SV083_GLOBAL_PROXY = if ($prof.global_proxy) { '1' } else { '0' }
+$env:SV083_GLOBAL_PROXY_ADDR = if ($prof.global_proxy_addr) { [string]$prof.global_proxy_addr } else { '' }
 $env:SV078_NIC_MODEL = $nicModel
 $env:SV078_TOOLS_ISO = if ($prof.tools_iso) { '1' } else { '0' }
 $env:SV079_AUDIO = if ($prof.audio) { '1' } else { '0' }
 $env:SV079_AUDIO_BACKEND = $audioBackend
 $env:SV079_AUDIO_DEVICE = $audioDevice
 $env:SV079_AUDIO_PROFILE = $audioProfile
+$env:SV0841_AUDIO_FORMAT = $audioFormat
 $env:SV079_AUDIO_RATE = [string]$audioRate
+$env:SV084_QEMU_PRIORITY = $qemuPriority
 $env:SV079_AUDIO_BUFFER = [string]$audioBuf
+$env:SV079_AUDIO_INPUT = if ($prof.audio_input) { '1' } else { '0' }
 $env:SV079_MIDI = if ($prof.midi) { '1' } else { '0' }
 $env:SV079_MIDI_PORT = [string]$midiPort
 $env:SV079_FILE_SHARE = if ($prof.file_share) { '1' } else { '0' }
@@ -222,7 +233,7 @@ $env:SV0791_DROP_PORT = [string]$dropPort
 $env:SV0791_DROP_UI = if ($null -eq $prof.drop_ui -or $prof.drop_ui) { '1' } else { '0' }
 $env:SV079_USB_PASSTHROUGH = if ($prof.usb_passthrough) { '1' } else { '0' }
 
-Write-Output "SV082 $group mode=$($prof.guest_mode)@${refreshHz}Hz scale=$gScale win=$windowMode mem=${vmMemMiB}M disk=$resolvedDisk"
+Write-Output "SV0841 $group mode=$($prof.guest_mode)@${refreshHz}Hz scale=$gScale win=$windowMode prio=$qemuPriority audio=$audioProfile/$audioFormat/$audioRate global_proxy=$($env:SV083_GLOBAL_PROXY) mem=${vmMemMiB}M disk=$resolvedDisk"
 
 # Validate Check/Firmware markers exist (watch.py additionally verifies GPU/driver/DLL/profile JSON fingerprints)
 if ($Mode -eq 'Guest' -and !(Test-Path -LiteralPath (Join-Path $x 'passed-Check.txt'))) { throw 'Run Check first' }

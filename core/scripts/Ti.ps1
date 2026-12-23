@@ -41,13 +41,24 @@ function Test-TiLimits($sample) {
  $minGen = if ($cfg.expected_pcie_min_gen) { [int]$cfg.expected_pcie_min_gen } else { 1 }
  $reqWidth = [string]$cfg.expected_pcie_width
  $maxTemp = if ($cfg.max_temp_c) { [double]$cfg.max_temp_c } else { 72.0 }
- $maxAvgW = if ($cfg.max_avg_power_w) { [double]$cfg.max_avg_power_w } else { 120.0 }
- $maxInstW = if ($cfg.max_inst_power_w) { [double]$cfg.max_inst_power_w } else { 145.0 }
 
  if (($reqWidth -and $sample.current_link_width -ne $reqWidth) -or [int]$sample.current_link_gen -lt $minGen -or [long]$sample.replay_counter -ne 0 -or [long]$sample.replay_rollover_counter -ne 0) {
   throw 'Link or PCIe replay limit exceeded'
  }
- if ([double]$sample.gpu_temp -ge $maxTemp -or [double]$sample.average_power_draw -gt $maxAvgW -or [double]$sample.instant_power_draw -gt $maxInstW) {
-  throw 'Thermal or power limit exceeded'
+ if ([double]$sample.gpu_temp -ge $maxTemp) {
+  throw "Thermal limit exceeded (gpu_temp=$($sample.gpu_temp)C >= ${maxTemp}C)"
  }
+}
+
+function Test-TiPowerWarning($sample) {
+ $cfg = Get-SVMetalGpuConfig
+ $gpuName = if ($cfg.name) { [string]$cfg.name } else { 'Selected NVIDIA GPU' }
+ $maxAvgW = if ($cfg.max_avg_power_w) { [double]$cfg.max_avg_power_w } else { 120.0 }
+ $maxInstW = if ($cfg.max_inst_power_w) { [double]$cfg.max_inst_power_w } else { 145.0 }
+ $avg = [double]$sample.average_power_draw
+ $inst = [double]$sample.instant_power_draw
+ if ($avg -gt $maxAvgW -or $inst -gt $maxInstW) {
+  return "$gpuName high power warning: avg=${avg}W (threshold ${maxAvgW}W), inst=${inst}W (threshold ${maxInstW}W), temp=$($sample.gpu_temp)C, util=$($sample.gpu_util)%.`r`n`r`nPopup notification only (no STOP.txt lock written). Thermal, PCIe replay, WATCHDOG, and NVML/WHEA hard stops remain active."
+ }
+ return $null
 }

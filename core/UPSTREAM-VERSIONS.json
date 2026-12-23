@@ -1,7 +1,7 @@
 {
-  "svmetal_core_version": "0.8.2-alpha.2",
-  "svmetal_manager_version": "0.2.4",
-  "updated": "2026-12-21",
+  "svmetal_core_version": "0.8.4.1-alpha.1",
+  "svmetal_manager_version": "0.2.6",
+  "updated": "2026-12-23",
   "upstream": {
     "reims_vgpu": {
       "repository": "https://github.com/steelbrain/reims-vgpu",
@@ -58,8 +58,59 @@
       "branch": "steelbrain/reims-vgpu-rebase-2",
       "pinned_commit": "6770eb3195623444f7624ec2c86f2d998f54af14",
       "license": "GPL-2.0-only",
-      "patches": [],
-      "notes": "Zero C patches required in SVMetal Core v0.8.2; DirectSound small-buffer silence is avoided via profile-computed out.buffer-length >= 120ms (reported upstream in steelbrain/reims-vgpu#308)."
+      "patches": [
+        {
+          "path": "core/patches/qemu-reims-vgpu/0001-upstream-20261222-audio-fixes-992d4da2-to-1973cecf.patch",
+          "upstream_pr": null,
+          "skip_if_already_applied": true,
+          "description": "Upstream qemu-reims-vgpu audio fixes (992d4da2..1973cecf): DirectSound short-buffer deadlock fix (#308), Sinc resampling, VirtIO Sound improvements"
+        },
+        {
+          "path": "core/patches/qemu-reims-vgpu/0002-svmetal-dsound-studio-headroom.patch",
+          "upstream_pr": null,
+          "skip_if_already_applied": false,
+          "description": "Local SVMetal patch (not upstreamed): 400ms studio ring headroom, 120ms reserve, 100..150ms trim floor"
+        },
+        {
+          "path": "core/patches/qemu-reims-vgpu/0003-svmetal-dsound-r2-mmcss-fade-smooth-trim.patch",
+          "upstream_pr": null,
+          "skip_if_already_applied": false,
+          "description": "Local SVMetal patch (not upstreamed): Windows MMCSS Pro Audio boost, native f32 DirectSound output with s16 fallback, 4ms recovery fade-in, smooth trim"
+        }
+      ],
+      "build_script": "core/scripts/Build-QemuAudio.sh",
+      "notes": "Patches 0002 and 0003 are maintained locally in SVMetal and have NOT been submitted upstream to QEMU in compliance with QEMU docs/devel/code-provenance.rst AI policy. Empirical findings and proposals were shared in steelbrain/reims-vgpu#308, #222, and #338."
+    }
+  },
+  "first_party_services": {
+    "svnet_tproxy": {
+      "source_dir": "core/services/netproxy",
+      "build_script": "core/services/netproxy/Build-NetProxy.ps1",
+      "build_artifact": "svnet_tproxy.exe",
+      "go_module": "svmetal/svnet_tproxy",
+      "go_version": "1.23.1",
+      "third_party_dependencies": [
+        {
+          "module": "gvisor.dev/gvisor",
+          "version": "v0.0.0-20250523182742-eede7a881b20",
+          "license": "Apache-2.0"
+        },
+        {
+          "module": "github.com/google/btree",
+          "version": "v1.1.2",
+          "license": "Apache-2.0"
+        },
+        {
+          "module": "golang.org/x/sys",
+          "version": "v0.26.0",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "module": "golang.org/x/time",
+          "version": "v0.7.0",
+          "license": "BSD-3-Clause"
+        }
+      ]
     }
   }
 }

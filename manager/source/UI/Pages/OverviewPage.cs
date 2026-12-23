@@ -161,7 +161,7 @@ namespace SVMetalManager.UI.Pages
                 $"虚拟内存：{prof.MemoryMiB / 1024} GiB（只读） | 目标显示：{prof.GuestMode} @{prof.RefreshHz}Hz ({prof.WindowMode}, Scale={prof.GuestScale})\n" +
                 $"渲染显卡：{_app.Config.AllowedGpuName} ({_app.Config.AllowedGpuPciId})\n" +
                 $"锁定 UUID：{_app.Config.AllowedGpuUuid}\n" +
-                $"网络：{(prof.Network ? $"NAT ({prof.NicModel})" : "关闭")} | 音频：{(prof.Audio ? $"{prof.AudioDevice}/{prof.AudioBackend} {prof.AudioSampleRate}Hz" : "关闭")} | 统一客体代理：{(_app.GuestHub.IsGuestConnected ? $"已连接 (v{_app.GuestHub.LatestTelemetry.AgentVersion})" : "未连接")}\n" +
+                $"网络：{(prof.Network ? (prof.GlobalProxy && rt.Manifest.Capabilities.GlobalProxy ? $"全局透明代理 ({prof.NicModel})" : $"NAT ({prof.NicModel})") : "关闭")} | 音频：{(prof.Audio ? $"{prof.AudioDevice}/{prof.AudioBackend} {prof.AudioProfile}/{prof.AudioFormat}" : "关闭")} | 统一客体代理：{(_app.GuestHub.IsGuestConnected ? $"已连接 (v{_app.GuestHub.LatestTelemetry.AgentVersion})" : "未连接")}\n" +
                 $"剪贴板：{(prof.Clipboard ? "开启" : "关闭")} | 拖拽传输：{(prof.DragDrop ? $"开启 ({prof.DropTarget})" : "关闭")} | WebDAV：{(prof.FileShare ? "开启" : "关闭")} | MIDI：{(prof.Midi ? "开启" : "关闭")}\n" +
                 $"磁盘关联：{rt.DiskSourceLabel} ({rt.DiskPath})\n" +
                 $"Core 目录：{rt.RootPath}";

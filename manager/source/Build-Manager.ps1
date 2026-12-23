@@ -1,6 +1,6 @@
 ﻿# SVMetal Manager — Reproducible Roslyn C# WPF Build Script (.NET Framework 4.8 x64)
 param(
-  [string]$Version = '0.2.4'
+  [string]$Version = '0.2.6'
 )
 $ErrorActionPreference = 'Stop'
 

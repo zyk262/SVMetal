@@ -1,6 +1,6 @@
 ﻿# SVMetal Manager — Create or Upgrade Windows Desktop Shortcuts (Preserves older release binaries for rollback)
 param(
-  [string]$Version = '0.2.4'
+  [string]$Version = '0.2.6'
 )
 $ErrorActionPreference = 'Stop'
 

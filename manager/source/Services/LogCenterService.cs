@@ -18,7 +18,7 @@ namespace SVMetalManager.Services
         public static readonly string[] AllSources =
         {
             "全部", "Manager", "QEMU", "Reims", "Vulkan", "安全监控",
-            "剪贴板", "文件传输", "WebDAV", "MIDI", "音频", "WATCHDOG"
+            "全局代理", "剪贴板", "文件传输", "WebDAV", "MIDI", "音频", "WATCHDOG"
         };
 
         public LogCenterService(ManagerLogger logger, string managerLogDir)
@@ -41,6 +41,7 @@ namespace SVMetalManager.Services
                 ReadTailEntries(Path.Combine(targetRun, "qemu.log"), "QEMU", list, maxLinesPerFile);
                 ReadTailEntries(Path.Combine(targetRun, "timeline.txt"), "Reims", list, maxLinesPerFile);
                 ReadTailEntries(Path.Combine(targetRun, "qmp.log"), "QEMU", list, 80);
+                ReadTailEntries(Path.Combine(targetRun, "netproxy.log"), "全局代理", list, 120);
                 ReadTailEntries(Path.Combine(targetRun, "clipboard.log"), "剪贴板", list, 120);
                 ReadTailEntries(Path.Combine(targetRun, "transfer.log"), "文件传输", list, 120);
                 ReadTailEntries(Path.Combine(targetRun, "share.log"), "WebDAV", list, 120);

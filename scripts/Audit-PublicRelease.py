@@ -30,6 +30,7 @@ SECRET_PATTERNS = [
 
 TEXT_EXTS = {
     '.ps1', '.psm1', '.psd1', '.py', '.cs', '.pl', '.sh', '.cmd', '.bat',
+    '.go', '.mod', '.sum',
     '.json', '.toml', '.yml', '.yaml', '.md', '.txt', '.patch', '.xml',
     '.swift', '.manifest', '.gitignore',
 }

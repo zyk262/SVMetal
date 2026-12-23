@@ -8,6 +8,8 @@ namespace SVMetalManager.Adapters
         CoreVersionRuntime Runtime { get; }
         VmProfile ReadProfile();
         void SaveProfile(VmProfile profile);
+        void SetGlobalProxy(bool enabled);
+        void SetAudioInput(bool enabled);
         void ResetToSafe720p();
         string GetLatestRunDir();
         List<string> ListRunDirs();

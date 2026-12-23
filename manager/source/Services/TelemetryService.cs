@@ -661,6 +661,14 @@ namespace SVMetalManager.Services
             snap.AudioSessionPeak = ca.QemuRenderPeak;
             snap.AudioCaptureBtHfpRisk = ca.QemuCaptureBtHfpRisk;
             snap.AudioCaptureEndpointName = ca.QemuCaptureEndpointName;
+            snap.AudioDefaultCaptureName = ca.DefaultCaptureName;
+            snap.AudioDefaultCaptureMixFormat = ca.DefaultCaptureMixFormat;
+            snap.AudioDefaultCaptureVolumePct = ca.DefaultCaptureVolumePct;
+            snap.AudioDefaultCaptureMuted = ca.DefaultCaptureMuted;
+            snap.AudioDefaultCapturePeak = ca.DefaultCapturePeak;
+            snap.AudioMicPrivacyAllowed = ca.MicPrivacyAllowed;
+            snap.AudioCaptureSessionFound = ca.QemuCaptureSessionFound;
+            snap.AudioCaptureSessionState = ca.QemuCaptureSessionFound ? ca.QemuCaptureState : (snap.QemuRunning ? "未创建录音会话" : "虚拟机未运行");
         }
 
         private void SampleHostNetwork(TelemetrySnapshot snap)
