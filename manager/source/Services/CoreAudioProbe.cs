@@ -20,8 +20,16 @@ namespace SVMetalManager.Services
         public float QemuRenderPeak { get; set; }
 
         public bool QemuCaptureSessionFound { get; set; }
+        public string QemuCaptureState { get; set; } = "无会话";
         public string QemuCaptureEndpointName { get; set; } = "";
         public bool QemuCaptureBtHfpRisk { get; set; }
+
+        public string DefaultCaptureName { get; set; } = "未检测到默认录音设备";
+        public string DefaultCaptureMixFormat { get; set; } = "不可用";
+        public double DefaultCaptureVolumePct { get; set; }
+        public bool DefaultCaptureMuted { get; set; }
+        public float DefaultCapturePeak { get; set; }
+        public bool MicPrivacyAllowed { get; set; } = true;
     }
 
     public static class CoreAudioProbe
@@ -196,6 +204,36 @@ namespace SVMetalManager.Services
                     }
                 }
 
+                // 1b. Default Capture (Microphone) endpoint & Windows mic privacy consent (read-only)
+                info.MicPrivacyAllowed = ReadWindowsMicPrivacyAllowed();
+                if (enumerator.GetDefaultAudioEndpoint(1, 0, out IMMDevice defCap) == 0 && defCap != null)
+                {
+                    info.Available = true;
+                    info.DefaultCaptureName = ReadFriendlyName(defCap, pkName);
+                    if (defCap.Activate(ref iidVol, 23, IntPtr.Zero, out object cvo) == 0 && cvo != null)
+                    {
+                        var cev = (IAudioEndpointVolume)cvo;
+                        cev.GetMasterVolumeLevelScalar(out float cv);
+                        cev.GetMute(out bool cm);
+                        info.DefaultCaptureVolumePct = Math.Round(cv * 100.0, 1);
+                        info.DefaultCaptureMuted = cm;
+                    }
+                    if (defCap.Activate(ref iidAc, 23, IntPtr.Zero, out object caco) == 0 && caco != null)
+                    {
+                        if (((IAudioClient)caco).GetMixFormat(out IntPtr pCFmt) == 0 && pCFmt != IntPtr.Zero)
+                        {
+                            var cwf = (WAVEFORMATEX)Marshal.PtrToStructure(pCFmt, typeof(WAVEFORMATEX));
+                            info.DefaultCaptureMixFormat = $"{cwf.nSamplesPerSec} Hz / {cwf.nChannels} ch / {cwf.wBitsPerSample} bit";
+                            Marshal.FreeCoTaskMem(pCFmt);
+                        }
+                    }
+                    if (defCap.Activate(ref iidMeter, 23, IntPtr.Zero, out object cmo) == 0 && cmo != null)
+                    {
+                        ((IAudioMeterInformation)cmo).GetPeakValue(out float cpk);
+                        info.DefaultCapturePeak = cpk;
+                    }
+                }
+
                 // 2. Scan active Render & Capture sessions for QEMU PID
                 if (qemuPid > 0)
                 {
@@ -250,11 +288,12 @@ namespace SVMetalManager.Services
                                         info.QemuRenderPeak = spk;
                                     }
                                 }
-                                else if (state == 1)
+                                else
                                 {
                                     info.QemuCaptureSessionFound = true;
+                                    info.QemuCaptureState = stStr;
                                     info.QemuCaptureEndpointName = epName;
-                                    if (mixSr > 0 && mixSr <= 16000 && mixCh == 1)
+                                    if (state == 1 && mixSr > 0 && mixSr <= 16000 && mixCh == 1)
                                         info.QemuCaptureBtHfpRisk = true;
                                 }
                             }
@@ -264,6 +303,25 @@ namespace SVMetalManager.Services
             }
             catch { }
             return info;
+        }
+
+        private static bool ReadWindowsMicPrivacyAllowed()
+        {
+            try
+            {
+                using (var k1 = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"))
+                {
+                    if (k1 != null && string.Equals(k1.GetValue("Value") as string, "Deny", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+                using (var k2 = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged"))
+                {
+                    if (k2 != null && string.Equals(k2.GetValue("Value") as string, "Deny", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+            }
+            catch { }
+            return true;
         }
 
         private static string ReadFriendlyName(IMMDevice dev, PROPERTYKEY pkName)

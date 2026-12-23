@@ -13,8 +13,8 @@ namespace SVMetalManager.UI.Pages
         private readonly AppController _app;
         private readonly Action<string> _showBanner;
         private readonly TextBox _tbCpu, _tbMem, _tbDebounce, _tbMidiPort, _tbSharePort, _tbDropPort, _tbUsbWhite;
-        private readonly ComboBox _cbRes, _cbRefresh, _cbWindowMode, _cbScale, _cbNic, _cbAudioBackend, _cbAudioDev, _cbAudioProf, _cbAudioRate, _cbAudioBuf, _cbDropTarget;
-        private readonly CheckBox _ckClip, _ckNet, _ckIso, _ckAudio, _ckAudioIn, _ckAudioDiag, _ckMidi, _ckShare, _ckDrop, _ckDropUi, _ckGuestAgent, _ckUsb;
+        private readonly ComboBox _cbRes, _cbRefresh, _cbWindowMode, _cbScale, _cbNic, _cbAudioBackend, _cbAudioDev, _cbAudioProf, _cbAudioFmt, _cbAudioRate, _cbAudioBuf, _cbQemuPrio, _cbDropTarget;
+        private readonly CheckBox _ckClip, _ckNet, _ckGlobalProxy, _ckIso, _ckAudio, _ckAudioAutoRate, _ckAudioIn, _ckAudioDiag, _ckMidi, _ckShare, _ckDrop, _ckDropUi, _ckGuestAgent, _ckUsb;
         private readonly TextBlock _lblCapabilityNote;
         private readonly TextBlock _lblRunningHint;
 
@@ -77,6 +77,7 @@ namespace SVMetalManager.UI.Pages
             var io = new StackPanel();
             io.Children.Add(UiHelpers.SectionTitle("网络、剪贴板、文件拖拽、客体代理与辅助镜像 [关机修改]"));
             _ckNet = MakeCheck("启用 QEMU 用户态 NAT 网络（关闭时严格 -nic none）");
+            _ckGlobalProxy = MakeCheck("启用全局透明代理（全部外网 TCP/UDP/DNS 走宿主机 v2rayN / Clash，断代理自动阻断）");
             _cbNic = UiHelpers.StyledCombo("virtio-net-pci", "vmxnet3", "e1000-82545em");
             _ckClip = MakeCheck("启用 Windows <-> macOS 双向纯文本剪贴板 (usb-serial, 已含 hotfix.1)");
             _ckIso = MakeCheck("挂载只读客体辅助工具 ISO (SVMETAL_TOOLS · 含图形化安装 App)");
@@ -89,6 +90,7 @@ namespace SVMetalManager.UI.Pages
             _ckDropUi = MakeCheck("拖拽时自动弹出宿主传输进度窗口");
 
             io.Children.Add(UiHelpers.KeyValueRow("NAT 网络开关", _ckNet));
+            io.Children.Add(UiHelpers.KeyValueRow("全局透明代理", _ckGlobalProxy, "需先在宿主机启动 v2rayN 或 Clash；未开启代理客户端时建议保持关闭"));
             io.Children.Add(UiHelpers.KeyValueRow("虚拟网卡模型", _cbNic, "macOS Tahoe 首选 virtio-net-pci (AppleVirtIONet)"));
             io.Children.Add(UiHelpers.KeyValueRow("双向纯文本剪贴板", _ckClip));
             io.Children.Add(UiHelpers.KeyValueRow("只读辅助工具 ISO", _ckIso));
@@ -107,9 +109,12 @@ namespace SVMetalManager.UI.Pages
             _ckAudio = MakeCheck("启用虚拟音频设备（已继承 hotfix.2 DirectSound 缓冲修复）");
             _cbAudioDev = UiHelpers.StyledCombo("virtio-sound", "usb-audio", "hda", "hybrid");
             _cbAudioBackend = UiHelpers.StyledCombo("dsound", "wav", "none");
-            _cbAudioProf = UiHelpers.StyledCombo("low-latency", "balanced", "stable");
+            _cbAudioProf = UiHelpers.StyledCombo("studio", "stable", "balanced", "low-latency");
+            _cbAudioFmt = UiHelpers.StyledCombo("auto", "f32", "s16");
             _cbAudioRate = UiHelpers.StyledCombo("48000", "44100");
+            _ckAudioAutoRate = MakeCheck("自动匹配宿主机默认音频设备采样率（推荐，避免跨 44.1k/48k 重采样）");
             _cbAudioBuf = UiHelpers.StyledCombo("64", "128", "256", "512");
+            _cbQemuPrio = UiHelpers.StyledCombo("above_normal", "normal");
             _ckAudioIn = MakeCheck("启用宿主麦克风输入（蓝牙耳机建议关闭，防止切换至 16kHz 单声道 HFP）");
             _ckAudioDiag = MakeCheck("启用轻量级音频诊断追踪（记录缓冲/欠载计数，绝不记录音频正文）");
             _ckMidi = MakeCheck("启用零驱动 Windows <-> CoreMIDI RTP-MIDI 桥接（按需开启）");
@@ -119,10 +124,13 @@ namespace SVMetalManager.UI.Pages
 
             aud.Children.Add(UiHelpers.KeyValueRow("音频开关", _ckAudio));
             aud.Children.Add(UiHelpers.KeyValueRow("虚拟音频设备", _cbAudioDev, "首选 virtio-sound；usb-audio 仅输出；hda 仅 OpenCore 启动音"));
-            aud.Children.Add(UiHelpers.KeyValueRow("QEMU 宿主后端", _cbAudioBackend, "hotfix.2 强制 dsound 环形缓冲 >= 185.76 ms 避免 free=0 静默"));
-            aud.Children.Add(UiHelpers.KeyValueRow("缓冲档位", _cbAudioProf, "low-latency/balanced=185.76ms 环；stable=240ms 环"));
-            aud.Children.Add(UiHelpers.KeyValueRow("采样率 (Hz)", _cbAudioRate));
+            aud.Children.Add(UiHelpers.KeyValueRow("QEMU 宿主后端", _cbAudioBackend, "v0.8.4.1 studio 档位使用 400ms 环 + 120ms 预留 + MMCSS Pro Audio"));
+            aud.Children.Add(UiHelpers.KeyValueRow("缓冲档位", _cbAudioProf, "studio=400ms 编曲稳态环（推荐）；stable=240ms；balanced/low-latency=185.76ms"));
+            aud.Children.Add(UiHelpers.KeyValueRow("输出采样格式", _cbAudioFmt, "auto=studio 默认 f32（不支持自动回退 s16）；可手动强制 f32 或 s16"));
+            aud.Children.Add(UiHelpers.KeyValueRow("自动采样率匹配", _ckAudioAutoRate));
+            aud.Children.Add(UiHelpers.KeyValueRow("手动采样率 (Hz)", _cbAudioRate, "仅在关闭「自动采样率匹配」时生效"));
             aud.Children.Add(UiHelpers.KeyValueRow("客体块参考 (samples)", _cbAudioBuf));
+            aud.Children.Add(UiHelpers.KeyValueRow("QEMU 进程优先级", _cbQemuPrio, "above_normal 可降低高负载下的音频定时器调度抖动"));
             aud.Children.Add(UiHelpers.KeyValueRow("音频输入（麦克风）", _ckAudioIn, "关闭时 audioin 路由至 none，保持蓝牙 48kHz 立体声"));
             aud.Children.Add(UiHelpers.KeyValueRow("音频诊断追踪", _ckAudioDiag));
             aud.Children.Add(UiHelpers.KeyValueRow("RTP-MIDI 桥接", _ckMidi));
@@ -158,6 +166,7 @@ namespace SVMetalManager.UI.Pages
             _tbDebounce.Text = p.ResizeDebounceMs.ToString(); _tbDebounce.IsEnabled = caps.HighResolution && canEdit;
 
             _ckNet.IsChecked = p.Network; _ckNet.IsEnabled = caps.Network && canEdit;
+            _ckGlobalProxy.IsChecked = caps.GlobalProxy && p.GlobalProxy; _ckGlobalProxy.IsEnabled = caps.GlobalProxy && canEdit;
             _cbNic.SelectedItem = p.NicModel; _cbNic.IsEnabled = caps.Network && canEdit;
             _ckClip.IsChecked = p.Clipboard; _ckClip.IsEnabled = caps.Clipboard && canEdit;
             _ckIso.IsChecked = p.ToolsIso; _ckIso.IsEnabled = caps.ToolsIso && canEdit;
@@ -173,8 +182,11 @@ namespace SVMetalManager.UI.Pages
             _cbAudioDev.SelectedItem = p.AudioDevice; _cbAudioDev.IsEnabled = caps.AudioSwitch && canEdit;
             _cbAudioBackend.SelectedItem = p.AudioBackend; _cbAudioBackend.IsEnabled = caps.AudioSwitch && canEdit;
             _cbAudioProf.SelectedItem = p.AudioProfile; _cbAudioProf.IsEnabled = caps.AudioSwitch && canEdit;
+            _cbAudioFmt.SelectedItem = string.IsNullOrEmpty(p.AudioFormat) ? "auto" : p.AudioFormat; _cbAudioFmt.IsEnabled = caps.AudioSwitch && canEdit;
+            _ckAudioAutoRate.IsChecked = p.AudioAutoSampleRate; _ckAudioAutoRate.IsEnabled = caps.AudioSwitch && canEdit;
             _cbAudioRate.SelectedItem = p.AudioSampleRate.ToString(); _cbAudioRate.IsEnabled = caps.AudioSwitch && canEdit;
             _cbAudioBuf.SelectedItem = p.AudioBufferSamples.ToString(); _cbAudioBuf.IsEnabled = caps.AudioSwitch && canEdit;
+            _cbQemuPrio.SelectedItem = string.IsNullOrEmpty(p.QemuPriority) ? "above_normal" : p.QemuPriority; _cbQemuPrio.IsEnabled = caps.AudioSwitch && canEdit;
             _ckAudioIn.IsChecked = p.AudioInput; _ckAudioIn.IsEnabled = caps.AudioSwitch && canEdit;
             _ckAudioDiag.IsChecked = p.AudioDiagTrace; _ckAudioDiag.IsEnabled = caps.AudioSwitch && canEdit;
             _ckMidi.IsChecked = p.Midi; _ckMidi.IsEnabled = caps.Midi && canEdit;
@@ -253,8 +265,8 @@ namespace SVMetalManager.UI.Pages
                 _ckNet.IsChecked = caps.Network; _ckClip.IsChecked = caps.Clipboard; _ckIso.IsChecked = caps.ToolsIso;
                 _ckGuestAgent.IsChecked = caps.GuestAgent;
                 _ckAudio.IsChecked = caps.AudioSwitch; _cbAudioDev.SelectedItem = "virtio-sound";
-                _cbAudioBackend.SelectedItem = "dsound"; _cbAudioProf.SelectedItem = "balanced";
-                _cbAudioRate.SelectedItem = "48000"; _cbAudioBuf.SelectedItem = "256";
+                _cbAudioBackend.SelectedItem = "dsound"; _cbAudioProf.SelectedItem = "studio"; _cbAudioFmt.SelectedItem = "auto";
+                _ckAudioAutoRate.IsChecked = true; _cbAudioRate.SelectedItem = "48000"; _cbAudioBuf.SelectedItem = "512"; _cbQemuPrio.SelectedItem = "above_normal";
                 _ckAudioIn.IsChecked = false; _ckAudioDiag.IsChecked = true;
                 _ckMidi.IsChecked = caps.Midi; _ckShare.IsChecked = caps.FileShare; _ckDrop.IsChecked = caps.DragDrop;
             }
@@ -278,6 +290,7 @@ namespace SVMetalManager.UI.Pages
                 p.WindowMode = _cbWindowMode.SelectedIndex == 1 ? "fullscreen" : "windowed";
                 int.TryParse(_tbDebounce.Text, out int deb); p.ResizeDebounceMs = deb;
                 p.Network = _ckNet.IsChecked == true;
+                p.GlobalProxy = _ckGlobalProxy.IsChecked == true;
                 p.NicModel = _cbNic.SelectedItem as string ?? "virtio-net-pci";
                 p.Clipboard = _ckClip.IsChecked == true;
                 p.ToolsIso = _ckIso.IsChecked == true;
@@ -292,9 +305,12 @@ namespace SVMetalManager.UI.Pages
                 p.Audio = _ckAudio.IsChecked == true;
                 p.AudioDevice = _cbAudioDev.SelectedItem as string ?? "virtio-sound";
                 p.AudioBackend = _cbAudioBackend.SelectedItem as string ?? "dsound";
-                p.AudioProfile = _cbAudioProf.SelectedItem as string ?? "balanced";
+                p.AudioProfile = _cbAudioProf.SelectedItem as string ?? "studio";
+                p.AudioFormat = _cbAudioFmt.SelectedItem as string ?? "auto";
+                p.AudioAutoSampleRate = _ckAudioAutoRate.IsChecked == true;
                 if (int.TryParse(_cbAudioRate.SelectedItem as string, out int ar)) p.AudioSampleRate = ar;
                 if (int.TryParse(_cbAudioBuf.SelectedItem as string, out int ab)) p.AudioBufferSamples = ab;
+                p.QemuPriority = _cbQemuPrio.SelectedItem as string ?? "above_normal";
                 p.AudioInput = _ckAudioIn.IsChecked == true;
                 p.AudioDiagTrace = _ckAudioDiag.IsChecked == true;
                 p.Midi = _ckMidi.IsChecked == true;

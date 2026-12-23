@@ -1,4 +1,4 @@
-﻿# SVMetal Core v0.8.2 — Fresh-Windows Instance Initializer (Idempotent, Path-Safe)
+﻿# SVMetal Core v0.8.4.1 — Fresh-Windows Instance Initializer (Idempotent, Path-Safe)
 # Generates local (gitignored) args.json, vm.toml, profile.json, and manifest.txt from portable templates.
 # Never ships or hardcodes macOS images, OVMF/OpenCore binaries, GPU UUIDs, or Apple SMC keys.
 param(
@@ -141,7 +141,7 @@ foreach ($c in $checkMap) {
   if (!(Test-Path -LiteralPath $c.Path)) { $missingRuntime += "$($c.Label): $($c.Path)" }
 }
 
-Write-Output "Initialized SVMetal Core v0.8.2 instance:"
+Write-Output "Initialized SVMetal Core v0.8.4.1 instance:"
 Write-Output "  ICD:      $($icdFile.FullName)"
 Write-Output "  GPU:      $($gpu.name) ($($gpu.uuid))"
 Write-Output "  CPU/Mem:  ${CpuCores} cores / ${MemoryMiB} MiB"

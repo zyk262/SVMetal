@@ -1,0 +1,1882 @@
+diff --git a/audio/audio-mixeng-be.c b/audio/audio-mixeng-be.c
+index 82770b0..845bd0e 100644
+--- a/audio/audio-mixeng-be.c
++++ b/audio/audio-mixeng-be.c
+@@ -442,6 +442,8 @@ void audio_pcm_hw_trim_out(HWVoiceOut *hw, int64_t offset_mhz)
+ {
+     SWVoiceOut *sw;
+ 
++    hw->trimmed = true;
++    hw->trim_mhz = offset_mhz;
+     QLIST_FOREACH(sw, &hw->sw_head, entries) {
+         if (sw->rate) {
+             st_rate_set_out_mhz(sw->rate, sw->info.freq,
+diff --git a/audio/audio_int.h b/audio/audio_int.h
+index 420e68c..453066e 100644
+--- a/audio/audio_int.h
++++ b/audio/audio_int.h
+@@ -69,6 +69,14 @@ typedef struct HWVoiceOut {
+     size_t pos_emul, pending_emul, size_emul;
+ 
+     size_t samples;
++
++    /*
++     * What audio_pcm_hw_trim_out() last asked, and whether it has: each soft
++     * voice plays at it, one that joins later from its start.
++     */
++    bool trimmed;
++    int64_t trim_mhz;
++
+     QLIST_HEAD (sw_out_listhead, SWVoiceOut) sw_head;
+     QLIST_HEAD (sw_cap_listhead, SWVoiceCap) cap_head;
+     QLIST_ENTRY (HWVoiceOut) entries;
+@@ -245,8 +253,9 @@ void audio_run(AudioMixengBackend *s, const char *msg);
+  * Plays @hw's soft voices @offset_mhz millihertz faster than @hw's rate
+  * (slower where it is negative), through each one's resampler, which goes on
+  * from where it stands: the voice's rate takes up its device's drift with no
+- * step in its audio. A soft voice that joins later plays at the voice's own
+- * rate until the next call.
++ * step in its audio. A soft voice that joins later plays so from its start.
++ * The first call for a voice comes before its audio, after
++ * st_rate_prepare_trim().
+  */
+ void audio_pcm_hw_trim_out(HWVoiceOut *hw, int64_t offset_mhz);
+ 
+diff --git a/audio/audio_template.h b/audio/audio_template.h
+index b60066a..81a0db3 100644
+--- a/audio/audio_template.h
++++ b/audio/audio_template.h
+@@ -148,6 +148,10 @@ static int glue (audio_pcm_sw_alloc_resources_, TYPE) (SW *sw)
+ 
+ #ifdef DAC
+     sw->rate = st_rate_start(sw->info.freq, hw->info.freq);
++    if (hw->trimmed) {
++        st_rate_set_out_mhz(sw->rate, sw->info.freq,
++                            (int64_t)hw->info.freq * 1000 - hw->trim_mhz);
++    }
+ #else
+     sw->rate = st_rate_start(hw->info.freq, sw->info.freq);
+ #endif
+diff --git a/audio/dsound-ring.h b/audio/dsound-ring.h
+index 0a65179..19ffa2b 100644
+--- a/audio/dsound-ring.h
++++ b/audio/dsound-ring.h
+@@ -1,6 +1,5 @@
+ /*
+- * QEMU DirectSound audio driver: its playback buffer's arithmetic, and the
+- * trim of its playback rate
++ * QEMU DirectSound audio driver: its playback buffer's arithmetic
+  *
+  * Apart from dsoundaudio.c, which builds only on Windows, so that
+  * tests/unit/test-dsound-ring.c holds it on any host.
+@@ -12,6 +11,7 @@
+ #define AUDIO_DSOUND_RING_H
+ 
+ #include "qemu/host-utils.h"
++#include "trim.h"
+ 
+ /*
+  * The reserve past the write cursor. An x86-64 macOS guest posts its periods
+@@ -24,7 +24,10 @@
+ /*
+  * The reserve in bytes of a voice of @freq frames a second and @bpf bytes a
+  * frame in a buffer of @size_emul bytes, where the write cursor leads the
+- * play cursor by @lead bytes: whole frames, as far as the play cursor at most.
++ * play cursor by @lead bytes, below @size_emul, each whole frames: whole
++ * frames, a frame short of the play cursor at least. A reserve that reached
++ * the play cursor would leave the voice no room to write, and a voice never
++ * written is placed again at each read, silent.
+  */
+ static inline size_t dsound_reserve(int freq, size_t bpf, size_t size_emul,
+                                     size_t lead)
+@@ -32,7 +35,7 @@ static inline size_t dsound_reserve(int freq, size_t bpf, size_t size_emul,
+     size_t reserve = (size_t)muldiv64(freq, DSOUND_RESERVE_US,
+                                       1000000) * bpf;
+ 
+-    return MIN(reserve, size_emul - lead) / bpf * bpf;
++    return MIN(reserve, size_emul - lead - 1) / bpf * bpf;
+ }
+ 
+ /* The play cursor @ppos at its frame's start. */
+@@ -64,209 +67,4 @@ static inline size_t dsound_filled_after(size_t filled, size_t played,
+     return filled - played;
+ }
+ 
+-/*
+- * The trim of a playback voice's rate.
+- *
+- * Placed DSOUND_RESERVE_US past the write cursor, a voice holds more audio
+- * than its guest needs once the guest's posts show where they fall: its
+- * margin past the write cursor (its fill less the write cursor's lead) comes
+- * down to its least once a turn of the guest's post grid, every 1.79 s for an
+- * x86-64 macOS guest, and the rest of the reserve is only latency. And the
+- * host's device plays to its own clock, not the guest's, so it takes the
+- * guest's audio a little faster or slower than the guest posts it: faster, it
+- * eats the margin until the audio runs out before the write cursor (a gap);
+- * slower, the fill and the latency grow. The voice corrects both through the
+- * rate its guest's audio is resampled to (audio_pcm_hw_trim_out), a little
+- * over or under its own frequency.
+- *
+- * Over the voice's reads with audio flowing, in buckets of
+- * DSOUND_TRIM_BUCKET_NS, the trim takes the margin's least. The level is the
+- * least of the last DSOUND_TRIM_LEVEL buckets. The drift is how fast the host's
+- * device takes the voice's audio past the guest, in millihertz of the voice's
+- * frequency: the slope of the buckets' least margins, with what the trim's
+- * own offset played out added back, by least squares over the last
+- * DSOUND_TRIM_BUCKETS buckets, once DSOUND_TRIM_DRIFT_MIN are in. The offset
+- * is the drift's negative, and 1 Hz more for each millisecond the level stands
+- * past the margin kept, DSOUND_TRIM_KEEP_US, within DSOUND_TRIM_MAX_PPM of the
+- * voice's frequency: at 44100 Hz, 44 Hz either way, a drain of 1 ms a second.
+- * A gap keeps DSOUND_TRIM_KEEP_STEP_US more, up to DSOUND_TRIM_KEEP_MAX_US, and
+- * starts the buckets again, as a placement of the write position does; the
+- * drift stays, as a property of the device.
+- *
+- * Replayed on an x86-64 macOS guest's posts on a Windows host (2026-11-25, the
+- * guest busy, 192 s each, tiled to 769 s), with the device forced 20 Hz
+- * either way: no gap, the margin's least 9 to 13 ms, and the fill at a post's
+- * write 70 ms at the median, where the fixed reserve gave 97 to 99. Measured
+- * on a Windows 11 host (2026-12-02), the device forced 10 Hz fast: no gap in
+- * 834 s, where the fixed reserve had one every 260 s, the margin's least
+- * 11.8 ms; at rest and busy the fill at a post's write was 72 ms at the
+- * median, where the fixed reserve gave 105 to 107.
+- */
+-#define DSOUND_TRIM_BUCKET_NS (2 * 1000000000LL)
+-#define DSOUND_TRIM_LEVEL 5
+-#define DSOUND_TRIM_BUCKETS 30
+-#define DSOUND_TRIM_DRIFT_MIN 15
+-#define DSOUND_TRIM_KEEP_US 15000
+-#define DSOUND_TRIM_KEEP_STEP_US 10000
+-#define DSOUND_TRIM_KEEP_MAX_US 45000
+-#define DSOUND_TRIM_MAX_PPM 1000
+-
+-typedef struct DSoundTrimBucket {
+-    /* Its last read; the margin's least in it, in us. */
+-    int64_t end_ns;
+-    int64_t least_us;
+-    /* What the offset played out from the buckets' start to its end, in us. */
+-    int64_t played_us;
+-} DSoundTrimBucket;
+-
+-typedef struct DSoundTrim {
+-    /* The voice's frequency, in Hz. */
+-    int freq;
+-    /* The buckets, oldest first from @head - @buckets; the open one. */
+-    DSoundTrimBucket bucket[DSOUND_TRIM_BUCKETS];
+-    unsigned buckets;
+-    unsigned head;
+-    bool open;
+-    int64_t start_ns;
+-    int64_t least_us;
+-    /* The last read, and the offset times the time since the buckets began. */
+-    int64_t read_ns;
+-    int64_t played_hz_ns;
+-    /* The margin kept, in us; the drift, in mHz; the offset, in Hz. */
+-    int64_t keep_us;
+-    int64_t drift_mhz;
+-    int offset_hz;
+-} DSoundTrim;
+-
+-/* @mhz in whole hertz, halves away from zero. */
+-static inline int64_t dsound_trim_round(int64_t mhz)
+-{
+-    return mhz >= 0 ? (mhz + 500) / 1000 : -((-mhz + 500) / 1000);
+-}
+-
+-/* @mhz within DSOUND_TRIM_MAX_PPM of the voice's frequency. */
+-static inline int64_t dsound_trim_clamp(const DSoundTrim *t, int64_t mhz)
+-{
+-    int64_t max = (int64_t)t->freq * DSOUND_TRIM_MAX_PPM / 1000;
+-
+-    return MIN(MAX(mhz, -max), max);
+-}
+-
+-/* A voice of @freq Hz, with no drift known. */
+-static inline void dsound_trim_init(DSoundTrim *t, int freq)
+-{
+-    memset(t, 0, sizeof(*t));
+-    t->freq = freq;
+-    t->keep_us = DSOUND_TRIM_KEEP_US;
+-}
+-
+-/*
+- * The buckets start again, at a placement of the write position: the offset
+- * is the drift's alone until two buckets show the level.
+- */
+-static inline void dsound_trim_restart(DSoundTrim *t)
+-{
+-    t->buckets = 0;
+-    t->head = 0;
+-    t->open = false;
+-    t->played_hz_ns = 0;
+-    t->offset_hz = dsound_trim_round(dsound_trim_clamp(t, -t->drift_mhz));
+-}
+-
+-/* The audio ran out before the write cursor: keep more, and start again. */
+-static inline void dsound_trim_gap(DSoundTrim *t)
+-{
+-    t->keep_us = MIN(t->keep_us + DSOUND_TRIM_KEEP_STEP_US,
+-                     DSOUND_TRIM_KEEP_MAX_US);
+-    dsound_trim_restart(t);
+-}
+-
+-/* The bucket @i back from the newest. */
+-static inline const DSoundTrimBucket *dsound_trim_bucket(const DSoundTrim *t,
+-                                                         unsigned i)
+-{
+-    return &t->bucket[(t->head + DSOUND_TRIM_BUCKETS - 1 - i) %
+-                      DSOUND_TRIM_BUCKETS];
+-}
+-
+-/*
+- * The drift, in mHz: the least squares slope of the buckets' least margins
+- * with what the offset played out added back, in us a second, times the
+- * frequency, negated (a margin that falls is a device that plays fast).
+- */
+-static inline int64_t dsound_trim_drift(const DSoundTrim *t)
+-{
+-    double n = t->buckets, sx = 0, sy = 0, sxx = 0, sxy = 0, d, mhz;
+-    int64_t t0 = dsound_trim_bucket(t, t->buckets - 1)->end_ns;
+-    unsigned i;
+-
+-    for (i = 0; i < t->buckets; i++) {
+-        const DSoundTrimBucket *b = dsound_trim_bucket(t, i);
+-        double x = (double)(b->end_ns - t0) / 1e9;
+-        double y = (double)(b->least_us + b->played_us);
+-
+-        sx += x;
+-        sy += y;
+-        sxx += x * x;
+-        sxy += x * y;
+-    }
+-    d = n * sxx - sx * sx;
+-    if (d <= 0) {
+-        return t->drift_mhz;
+-    }
+-    mhz = -(n * sxy - sx * sy) / d * t->freq / 1000;
+-    return dsound_trim_clamp(t, (int64_t)(mhz >= 0 ? mhz + 0.5 : mhz - 0.5));
+-}
+-
+-/*
+- * A read of the voice at @now_ns with its audio flowing, @margin_us past the
+- * write cursor. Returns whether the offset changed.
+- */
+-static inline bool dsound_trim_read(DSoundTrim *t, int64_t now_ns,
+-                                    int64_t margin_us)
+-{
+-    DSoundTrimBucket *b;
+-    int64_t level, mhz;
+-    unsigned i;
+-    int old = t->offset_hz;
+-
+-    if (!t->open) {
+-        t->open = true;
+-        t->start_ns = now_ns;
+-        t->read_ns = now_ns;
+-        t->least_us = margin_us;
+-        return false;
+-    }
+-    t->played_hz_ns += (int64_t)t->offset_hz * (now_ns - t->read_ns);
+-    t->read_ns = now_ns;
+-    t->least_us = MIN(t->least_us, margin_us);
+-    if (now_ns - t->start_ns < DSOUND_TRIM_BUCKET_NS) {
+-        return false;
+-    }
+-
+-    b = &t->bucket[t->head];
+-    b->end_ns = now_ns;
+-    b->least_us = t->least_us;
+-    b->played_us = t->played_hz_ns / ((int64_t)t->freq * 1000);
+-    t->head = (t->head + 1) % DSOUND_TRIM_BUCKETS;
+-    t->buckets = MIN(t->buckets + 1, DSOUND_TRIM_BUCKETS);
+-    t->start_ns = now_ns;
+-    t->least_us = margin_us;
+-
+-    if (t->buckets >= DSOUND_TRIM_DRIFT_MIN) {
+-        t->drift_mhz = dsound_trim_drift(t);
+-    }
+-    mhz = -t->drift_mhz;
+-    if (t->buckets >= 2) {
+-        level = INT64_MAX;
+-        for (i = 0; i < MIN(t->buckets, DSOUND_TRIM_LEVEL); i++) {
+-            level = MIN(level, dsound_trim_bucket(t, i)->least_us);
+-        }
+-        /* 1 Hz a millisecond: 1 mHz a microsecond. */
+-        mhz += level - t->keep_us;
+-    }
+-    t->offset_hz = dsound_trim_round(dsound_trim_clamp(t, mhz));
+-    return t->offset_hz != old;
+-}
+-
+ #endif
+diff --git a/audio/dsound_template.h b/audio/dsound_template.h
+index 4f1011a..8d9551b 100644
+--- a/audio/dsound_template.h
++++ b/audio/dsound_template.h
+@@ -205,7 +205,7 @@ static HRESULT glue(dsound_open_buffer_, TYPE)(DSOUNDVOICE *ds, bool initial)
+ #ifndef DSBTYPE_IN
+     ds->buffer_ns = muldiv64(bc.dwBufferBytes / hw->info.bytes_per_frame,
+                             NANOSECONDS_PER_SECOND, hw->info.freq);
+-    dsound_trim_init(&ds->trim, hw->info.freq);
++    audio_trim_init(&ds->trim, hw->info.freq);
+ #endif
+     trace_dsound_buffer_bytes(bc.dwBufferBytes, bd.dwBufferBytes);
+     return DS_OK;
+@@ -308,6 +308,10 @@ static int glue(dsound_init_, TYPE)(HWVOICE *hw, struct audsettings *as)
+     struct audsettings obtained;
+     HRESULT hr;
+ 
++#ifndef DSBTYPE_IN
++    /* The trim's filter, made here rather than as its first audio comes. */
++    st_rate_prepare_trim();
++#endif
+     if (waveformat_from_audio_settings(&ds->voice.format, as)) {
+         return -1;
+     }
+@@ -321,6 +325,14 @@ static int glue(dsound_init_, TYPE)(HWVOICE *hw, struct audsettings *as)
+     if (SUCCEEDED(hr)) {
+         return 0;
+     }
++    if (hr == DSERR_BADFORMAT && as->fmt != AUDIO_FORMAT_S16) {
++        /* A device that takes no such samples takes 16-bit ones. */
++        struct audsettings s16 = *as;
++
++        glue(dsound_close_, TYPE)(ds);
++        s16.fmt = AUDIO_FORMAT_S16;
++        return glue(dsound_init_, TYPE)(hw, &s16);
++    }
+     glue(dsound_fail_, TYPE)(ds, hr, now, false);
+     if (!dsound_endpoint_error(hr) && hr != DSERR_ALLOCATED &&
+         hr != DSERR_OTHERAPPHASPRIO) {
+diff --git a/audio/dsoundaudio.c b/audio/dsoundaudio.c
+index 9f954bb..4e3e600 100644
+--- a/audio/dsoundaudio.c
++++ b/audio/dsoundaudio.c
+@@ -95,7 +95,7 @@ struct AudioDsound {
+  * gap plays silence.
+  *
+  * The reserve is latency, and the host's device keeps its own clock: the
+- * voice's trim (dsound-ring.h) plays out what the guest's posts show the
++ * voice's trim (trim.h) plays out what the guest's posts show the
+  * reserve need not hold, and matches the device's rate to the guest's,
+  * through the mixing engine's resampler (audio_pcm_hw_trim_out), which
+  * changes rate with no step in the audio. DirectSound's own frequency is
+@@ -135,7 +135,7 @@ typedef struct {
+     /* The times the audio written ran out before the write cursor. */
+     uint32_t gaps;
+     /* The trim of the voice's rate. */
+-    DSoundTrim trim;
++    AudioTrim trim;
+ } DSoundVoiceOut;
+ 
+ typedef struct {
+@@ -408,7 +408,8 @@ static void dsound_trim_apply(HWVoiceOut *hw)
+ /*
+  * Place the write position DSOUND_RESERVE_US past the write cursor @wpos, with
+  * silence from the write cursor to it. Where the buffer is too short for that,
+- * the write position goes as far as the play cursor.
++ * the write position stops a frame short of the play cursor, so the voice
++ * still has room to write.
+  */
+ static HRESULT dsound_place_out(HWVoiceOut *hw, DWORD ppos, DWORD wpos)
+ {
+@@ -419,9 +420,9 @@ static HRESULT dsound_place_out(HWVoiceOut *hw, DWORD ppos, DWORD wpos)
+ 
+     if (ds->primed) {
+         ds->gaps++;
+-        dsound_trim_gap(&ds->trim);
++        audio_trim_gap(&ds->trim);
+     } else {
+-        dsound_trim_restart(&ds->trim);
++        audio_trim_restart(&ds->trim);
+     }
+     trace_dsound_place_out(hw, ppos, wpos, ds->filled, reserve, ds->primed,
+                            ds->gaps);
+@@ -485,7 +486,7 @@ static HRESULT dsound_update_out(HWVoiceOut *hw, int64_t now)
+     } else {
+         unsigned head = ds->trim.head;
+ 
+-        dsound_trim_read(&ds->trim, now,
++        audio_trim_read(&ds->trim, now,
+                          muldiv64((ds->filled - lead) / bpf, 1000000,
+                                   hw->info.freq));
+         /*
+@@ -493,7 +494,7 @@ static HRESULT dsound_update_out(HWVoiceOut *hw, int64_t now)
+          * that joined since takes it.
+          */
+         if (ds->trim.head != head) {
+-            const DSoundTrimBucket *b = dsound_trim_bucket(&ds->trim, 0);
++            const AudioTrimBucket *b = audio_trim_bucket(&ds->trim, 0);
+ 
+             trace_dsound_trim(hw, b->least_us, ds->trim.drift_mhz,
+                               ds->trim.keep_us, ds->trim.offset_hz,
+diff --git a/audio/mixeng.c b/audio/mixeng.c
+index 8e76cfa..15c1020 100644
+--- a/audio/mixeng.c
++++ b/audio/mixeng.c
+@@ -23,8 +23,10 @@
+  * THE SOFTWARE.
+  */
+ #include "qemu/osdep.h"
++#include <math.h>
+ #include "qemu/bswap.h"
+ #include "qemu/audio.h"
++#include "qemu/queue.h"
+ 
+ #include "audio_int.h"
+ #ifdef FLOAT_MIXENG
+@@ -274,7 +276,29 @@ f_sample *mixeng_clip[2][2][2][3] = {
+ #else
+ /* macros to map [-1.f, 1.f] <-> [INT32_MIN, INT32_MAX + 1] */
+ static const float float_scale = (int64_t)INT32_MAX + 1;
+-#define CONV_NATURAL_FLOAT(x) ((x) * float_scale)
++
++/*
++ * The most a sample is, 90 dB over full scale: a volume and the sum of many
++ * voices leave it within 64 bits.
++ */
++#define SAMPLE_MAX (1LL << 46)
++
++/*
++ * A float sample keeps what is over full scale. One too large for the engine,
++ * an infinity too, is SAMPLE_MAX with its own sign, where the processor's
++ * conversion would give the least integer for either sign; not a number is
++ * silence.
++ */
++static inline int64_t sample_from_float(float x)
++{
++    float v = x * float_scale;
++
++    if (v >= -(float)SAMPLE_MAX && v <= (float)SAMPLE_MAX) {
++        return v;
++    }
++    return v > 0 ? SAMPLE_MAX : v < 0 ? -SAMPLE_MAX : 0;
++}
++#define CONV_NATURAL_FLOAT(x) sample_from_float(x)
+ 
+ #ifdef RECIPROCAL
+ static const float float_scale_reciprocal = 1.f / ((int64_t)INT32_MAX + 1);
+@@ -448,29 +472,57 @@ void audio_sample_from_uint64(st_sample *sample, int pos,
+  * Sound Tools rate change effect file.
+  */
+ /*
+- * Linear Interpolation.
+- *
+- * The use of fractional increment allows us to use no buffer. It
+- * avoid the problems at the end of the buffer we had with the old
+- * method which stored a possibly big buffer of size
+- * lcm(in_rate,out_rate).
++ * Band-limited interpolation.
+  *
+- * Limited to 16 bit samples and sampling frequency <= 65535 Hz. If
+- * the input & output frequencies are equal, a delay of one sample is
+- * introduced.  Limited to processing 32-bit count worth of samples.
++ * An output frame is the input at the frame's position, through a low-pass
++ * filter of RATE_TAPS input frames: a sinc cut at half the lower of the two
++ * rates, in a Kaiser window. Interpolating between the two nearest input
++ * frames instead puts mirror images of the input's upper octaves into the
++ * output: a tone of 10 kHz at 48 kHz came out with a distortion of 8 % of its
++ * level (-22 dB) and 1.3 dB too quiet, at any output rate but the input's
++ * own. Through this filter what is not the tone stays 94 dB below it or more
++ * up to 19.5 kHz, at 44.1 and at 48 kHz.
+  *
+- * 1 << FRAC_BITS evaluating to zero in several places.  Changed with
+- * an (unsigned long) cast to make it safe.  MarkMLl 2/1/99
++ * The filter is kept at RATE_PHASES positions between two input frames, and
++ * taken between the nearest two of them. It delays the output by RATE_DELAY
++ * input frames, 0.65 ms at 48 kHz. The input frames read and the output
++ * frames made are those of an interpolation between two frames: an output
++ * frame takes the frame at its position's end, @ipos, as its newest.
+  */
++#define RATE_TAPS 64
++#define RATE_PHASES 256
++#define RATE_DELAY (RATE_TAPS / 2 - 1)
++#define RATE_KAISER_BETA 9.0
++
++/* The filters made, one for each cut, kept for the next voice to need it. */
++typedef struct RateFilter {
++    double cut;
++    float taps[RATE_PHASES + 1][RATE_TAPS];
++    QSLIST_ENTRY(RateFilter) next;
++} RateFilter;
++
++static QSLIST_HEAD(, RateFilter) rate_filters =
++    QSLIST_HEAD_INITIALIZER(rate_filters);
+ 
+ /* Private data */
+ struct rate {
+     uint64_t opos;
+     uint64_t opos_inc;
+     uint32_t ipos;              /* position in the input stream (integer) */
+-    struct st_sample ilast;          /* last sample in the input stream */
++    /* The cut of the filter, of half the input's rate; the filter, once used */
++    double cut;
++    const RateFilter *filter;
++    /*
++     * The last RATE_TAPS input frames, the oldest at @oldest, twice over, so
++     * that they lie in a row from there.
++     */
++    unsigned oldest;
++    float l[2 * RATE_TAPS];
++    float r[2 * RATE_TAPS];
+     /* Set by st_rate_set_out_mhz(): the rate interpolates from then on. */
+     bool trimmed;
++    /* The rate has copied input, whose last frames it kept. */
++    bool copied;
+ };
+ 
+ /* Whether @rate copies its input, its rates being equal and never trimmed. */
+@@ -479,6 +531,131 @@ static inline bool st_rate_copies(const struct rate *rate)
+     return rate->opos_inc == 1ULL << 32 && !rate->trimmed;
+ }
+ 
++/* The modified Bessel function of the first kind and order zero. */
++static double rate_bessel_i0(double x)
++{
++    double sum = 1, term = 1;
++    int k;
++
++    for (k = 1; term > sum * 1e-12; k++) {
++        term *= (x / (2 * k)) * (x / (2 * k));
++        sum += term;
++    }
++    return sum;
++}
++
++static const RateFilter *rate_filter(double cut)
++{
++    const double half = RATE_TAPS / 2;
++    RateFilter *f;
++    int p, k;
++
++    QSLIST_FOREACH(f, &rate_filters, next) {
++        if (f->cut == cut) {
++            return f;
++        }
++    }
++
++    f = g_new(RateFilter, 1);
++    f->cut = cut;
++    for (p = 0; p <= RATE_PHASES; p++) {
++        double taps[RATE_TAPS], sum = 0;
++
++        for (k = 0; k < RATE_TAPS; k++) {
++            /* The tap's distance from the output frame's position. */
++            double x = k - RATE_DELAY - (double)p / RATE_PHASES;
++            double w = 1 - (x / half) * (x / half);
++
++            taps[k] = w > 0 ? rate_bessel_i0(RATE_KAISER_BETA * sqrt(w)) : 0;
++            if (x != 0) {
++                taps[k] *= sin(M_PI * cut * x) / (M_PI * cut * x);
++            }
++            sum += taps[k];
++        }
++        /* A constant input comes out as it is, at every position. */
++        for (k = 0; k < RATE_TAPS; k++) {
++            f->taps[p][k] = taps[k] / sum;
++        }
++    }
++    QSLIST_INSERT_HEAD(&rate_filters, f, next);
++    return f;
++}
++
++/* Take @in as the newest of the input frames kept. */
++static inline void rate_keep(struct rate *rate, const struct st_sample *in)
++{
++    unsigned i = rate->oldest;
++
++    rate->l[i] = rate->l[i + RATE_TAPS] = in->l;
++    rate->r[i] = rate->r[i + RATE_TAPS] = in->r;
++    rate->oldest = (i + 1) % RATE_TAPS;
++}
++
++/*
++ * The rate copied @n frames from @in: it keeps their last, for a trim that
++ * starts later (st_rate_set_out_mhz).
++ */
++static inline void rate_copied(struct rate *rate, const struct st_sample *in,
++                               size_t n)
++{
++    size_t i;
++
++    for (i = n > RATE_TAPS ? n - RATE_TAPS : 0; i < n; i++) {
++        rate_keep(rate, &in[i]);
++    }
++    rate->copied |= n > 0;
++}
++
++/*
++ * The output frame at @frac, in 1/2^32 of the way from the newest input frame
++ * kept to the one after it, @next.
++ */
++static inline struct st_sample rate_interpolate(struct rate *rate,
++                                                uint32_t frac,
++                                                const struct st_sample *next)
++{
++    float *l = rate->l + rate->oldest + 1;
++    float *r = rate->r + rate->oldest + 1;
++    double at = (double)frac * RATE_PHASES / 4294967296.0;
++    int j, k, p = at;
++    float between = at - p;
++    const float *t0 = rate->filter->taps[p];
++    const float *t1 = rate->filter->taps[p + 1];
++    /* Four sums a channel, which the processor takes side by side. */
++    float suml[4] = { 0 }, sumr[4] = { 0 };
++    struct st_sample out;
++
++    /* Where rate_keep() puts @next once it is read, too. */
++    l[RATE_TAPS - 1] = next->l;
++    r[RATE_TAPS - 1] = next->r;
++
++    for (k = 0; k < RATE_TAPS; k += 4) {
++        for (j = 0; j < 4; j++) {
++            float t = t0[k + j] + (t1[k + j] - t0[k + j]) * between;
++
++            suml[j] += t * l[k + j];
++            sumr[j] += t * r[k + j];
++        }
++    }
++#ifdef FLOAT_MIXENG
++    out.l = (suml[0] + suml[1]) + (suml[2] + suml[3]);
++    out.r = (sumr[0] + sumr[1]) + (sumr[2] + sumr[3]);
++#else
++    out.l = llrintf((suml[0] + suml[1]) + (suml[2] + suml[3]));
++    out.r = llrintf((sumr[0] + sumr[1]) + (sumr[2] + sumr[3]));
++#endif
++    return out;
++}
++
++/*
++ * Make the filter of a rate that is trimmed though its rates are equal, ahead
++ * of st_rate_set_out_mhz(), which is called while audio flows.
++ */
++void st_rate_prepare_trim(void)
++{
++    rate_filter(1);
++}
++
+ /*
+  * Prepare processing.
+  */
+@@ -486,14 +663,16 @@ void *st_rate_start (int inrate, int outrate)
+ {
+     struct rate *rate = g_new0(struct rate, 1);
+ 
+-    rate->opos = 0;
+-
+     /* increment */
+     rate->opos_inc = ((uint64_t) inrate << 32) / outrate;
+-
+-    rate->ipos = 0;
+-    rate->ilast.l = 0;
+-    rate->ilast.r = 0;
++    /*
++     * The trim's rates, within 0.1 % of the one made, keep the filter: the
++     * cut follows only the rates the voice is made with.
++     */
++    rate->cut = outrate < inrate ? (double)outrate / inrate : 1;
++    if (!st_rate_copies(rate)) {
++        rate->filter = rate_filter(rate->cut);
++    }
+     return rate;
+ }
+ 
+@@ -515,14 +694,26 @@ void st_rate_stop (void *opaque)
+  * millihertz of output. The interpolation goes on from where it stands, so
+  * the output has no step where the rate changes. A rate set this way
+  * interpolates from then on, even where its rates come out equal: going back
+- * to copying would drop the input frame the interpolation holds.
++ * to copying would drop the input frames the filter delays.
++ *
++ * A rate that has copied its input goes on from the input frame after the
++ * last it copied, with no step. The filter takes RATE_DELAY frames past that
++ * one, so the output falls short by as many, once.
+  */
+ void st_rate_set_out_mhz(void *opaque, int inrate, int64_t outrate_mhz)
+ {
+     struct rate *rate = opaque;
+ 
++    if (st_rate_copies(rate) && rate->copied) {
++        /* The output's position is RATE_DELAY frames past the frame it is. */
++        rate->ipos = 1;
++        rate->opos = (uint64_t)(1 + RATE_DELAY) << 32;
++    }
+     rate->opos_inc = ((uint64_t)inrate << 32) * 1000 / (uint64_t)outrate_mhz;
+     rate->trimmed = true;
++    if (!rate->filter) {
++        rate->filter = rate_filter(rate->cut);
++    }
+ }
+ 
+ /**
+@@ -610,6 +801,20 @@ void mixeng_clear (struct st_sample *buf, int len)
+     memset (buf, 0, len * sizeof (struct st_sample));
+ }
+ 
++#ifndef FLOAT_MIXENG
++/*
++ * @v at a volume of @vol, in 1/2^32, at most 1. The product of the two does
++ * not fit in 64 bits for a sample over full scale (2^31), which float voices
++ * have: it came out with its sign turned, a crack at each loud peak. The
++ * volume is taken in 1/2^16 instead, within 0.4 % of its least step, and a
++ * sample is within SAMPLE_MAX, so theirs fits. A volume of 1 changes nothing.
++ */
++static inline int64_t mixeng_scale(int64_t v, int64_t vol)
++{
++    return (v * (vol >> 16)) >> 16;
++}
++#endif
++
+ void mixeng_volume (struct st_sample *buf, int len, struct mixeng_volume *vol)
+ {
+     if (vol->mute) {
+@@ -622,8 +827,8 @@ void mixeng_volume (struct st_sample *buf, int len, struct mixeng_volume *vol)
+         buf->l = buf->l * vol->l;
+         buf->r = buf->r * vol->r;
+ #else
+-        buf->l = (buf->l * vol->l) >> 32;
+-        buf->r = (buf->r * vol->r) >> 32;
++        buf->l = mixeng_scale(buf->l, vol->l);
++        buf->r = mixeng_scale(buf->r, vol->r);
+ #endif
+         buf += 1;
+     }
+diff --git a/audio/mixeng.h b/audio/mixeng.h
+index 210f937..ac36a8d 100644
+--- a/audio/mixeng.h
++++ b/audio/mixeng.h
+@@ -51,6 +51,7 @@ void st_rate_flow(void *opaque, st_sample *ibuf, st_sample *obuf,
+ void st_rate_flow_mix(void *opaque, st_sample *ibuf, st_sample *obuf,
+                       size_t *isamp, size_t *osamp);
+ void st_rate_stop (void *opaque);
++void st_rate_prepare_trim(void);
+ void st_rate_set_out_mhz(void *opaque, int inrate, int64_t outrate_mhz);
+ uint32_t st_rate_frames_out(void *opaque, uint32_t frames_in);
+ uint32_t st_rate_frames_in(void *opaque, uint32_t frames_out);
+diff --git a/audio/mixeng_template.h b/audio/mixeng_template.h
+index 233a573..201f332 100644
+--- a/audio/mixeng_template.h
++++ b/audio/mixeng_template.h
+@@ -57,9 +57,9 @@ static inline mixeng_real glue (conv_, ET) (IN_T v)
+ static inline IN_T glue (clip_, ET) (mixeng_real v)
+ {
+     if (v >= 1.f) {
+-        return IN_MAX;
++        return ENDIAN_CONVERT((IN_T)IN_MAX);
+     } else if (v < -1.f) {
+-        return IN_MIN;
++        return ENDIAN_CONVERT((IN_T)IN_MIN);
+     }
+ 
+ #ifdef SIGNED
+@@ -84,9 +84,9 @@ static inline int64_t glue (conv_, ET) (IN_T v)
+ static inline IN_T glue (clip_, ET) (int64_t v)
+ {
+     if (v >= 0x7fffffffLL) {
+-        return IN_MAX;
++        return ENDIAN_CONVERT((IN_T)IN_MAX);
+     } else if (v < -2147483648LL) {
+-        return IN_MIN;
++        return ENDIAN_CONVERT((IN_T)IN_MIN);
+     }
+ 
+ #ifdef SIGNED
+diff --git a/audio/rate_template.h b/audio/rate_template.h
+index 9534499..e9669b0 100644
+--- a/audio/rate_template.h
++++ b/audio/rate_template.h
+@@ -33,12 +33,7 @@ void NAME (void *opaque, struct st_sample *ibuf, struct st_sample *obuf,
+     struct rate *rate = opaque;
+     struct st_sample *istart, *iend;
+     struct st_sample *ostart, *oend;
+-    struct st_sample ilast, icur, out;
+-#ifdef FLOAT_MIXENG
+-    mixeng_real t;
+-#else
+-    int64_t t;
+-#endif
++    struct st_sample out;
+ 
+     istart = ibuf;
+     iend = ibuf + *isamp;
+@@ -52,6 +47,7 @@ void NAME (void *opaque, struct st_sample *ibuf, struct st_sample *obuf,
+             OP (obuf[i].l, ibuf[i].l);
+             OP (obuf[i].r, ibuf[i].r);
+         }
++        rate_copied(rate, ibuf, n);
+         *isamp = n;
+         *osamp = n;
+         return;
+@@ -63,13 +59,11 @@ void NAME (void *opaque, struct st_sample *ibuf, struct st_sample *obuf,
+         return;
+     }
+ 
+-    ilast = rate->ilast;
+-
+     while (true) {
+ 
+         /* read as many input samples so that ipos > opos */
+         while (rate->ipos <= (rate->opos >> 32)) {
+-            ilast = *ibuf++;
++            rate_keep(rate, ibuf++);
+             rate->ipos++;
+ 
+             /* See if we finished the input buffer yet */
+@@ -83,28 +77,13 @@ void NAME (void *opaque, struct st_sample *ibuf, struct st_sample *obuf,
+             break;
+         }
+ 
+-        icur = *ibuf;
+-
+         /* wrap ipos and opos around long before they overflow */
+         if (rate->ipos >= 0x10001) {
+             rate->ipos = 1;
+             rate->opos &= 0xffffffff;
+         }
+ 
+-        /* interpolate */
+-#ifdef FLOAT_MIXENG
+-#ifdef RECIPROCAL
+-        t = (rate->opos & UINT_MAX) * (1.f / UINT_MAX);
+-#else
+-        t = (rate->opos & UINT_MAX) / (mixeng_real) UINT_MAX;
+-#endif
+-        out.l = (ilast.l * (1.0 - t)) + icur.l * t;
+-        out.r = (ilast.r * (1.0 - t)) + icur.r * t;
+-#else
+-        t = rate->opos & 0xffffffff;
+-        out.l = (ilast.l * ((int64_t) UINT_MAX - t) + icur.l * t) >> 32;
+-        out.r = (ilast.r * ((int64_t) UINT_MAX - t) + icur.r * t) >> 32;
+-#endif
++        out = rate_interpolate(rate, rate->opos & 0xffffffff, ibuf);
+ 
+         /* output sample & increment position */
+         OP (obuf->l, out.l);
+@@ -116,7 +95,6 @@ void NAME (void *opaque, struct st_sample *ibuf, struct st_sample *obuf,
+ the_end:
+     *isamp = ibuf - istart;
+     *osamp = obuf - ostart;
+-    rate->ilast = ilast;
+ }
+ 
+ #undef NAME
+diff --git a/audio/trim.h b/audio/trim.h
+new file mode 100644
+index 0000000..5a69ae8
+--- /dev/null
++++ b/audio/trim.h
+@@ -0,0 +1,219 @@
++/*
++ * The trim of a playback voice's rate, which keeps the audio it holds to a
++ * level as its guest's clock and its device's part
++ *
++ * Apart from the drivers, so that tests/unit/test-dsound-ring.c holds it on
++ * any host.
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef AUDIO_TRIM_H
++#define AUDIO_TRIM_H
++
++/*
++ * The trim of a playback voice's rate.
++ *
++ * Placed DSOUND_RESERVE_US past the write cursor, a voice holds more audio
++ * than its guest needs once the guest's posts show where they fall: its
++ * margin past the write cursor (its fill less the write cursor's lead) comes
++ * down to its least once a turn of the guest's post grid, every 1.79 s for an
++ * x86-64 macOS guest, and the rest of the reserve is only latency. And the
++ * host's device plays to its own clock, not the guest's, so it takes the
++ * guest's audio a little faster or slower than the guest posts it: faster, it
++ * eats the margin until the audio runs out before the write cursor (a gap);
++ * slower, the fill and the latency grow. The voice corrects both through the
++ * rate its guest's audio is resampled to (audio_pcm_hw_trim_out), a little
++ * over or under its own frequency.
++ *
++ * Over the voice's reads with audio flowing, in buckets of
++ * AUDIO_TRIM_BUCKET_NS, the trim takes the margin's least. The level is the
++ * least of the last AUDIO_TRIM_LEVEL buckets. The drift is how fast the host's
++ * device takes the voice's audio past the guest, in millihertz of the voice's
++ * frequency: the slope of the buckets' least margins, with what the trim's
++ * own offset played out added back, by least squares over the last
++ * AUDIO_TRIM_BUCKETS buckets, once AUDIO_TRIM_DRIFT_MIN are in. The offset
++ * is the drift's negative, and 1 Hz more for each millisecond the level stands
++ * past the margin kept, AUDIO_TRIM_KEEP_US, within AUDIO_TRIM_MAX_PPM of the
++ * voice's frequency: at 44100 Hz, 44 Hz either way, a drain of 1 ms a second.
++ * A gap keeps AUDIO_TRIM_KEEP_STEP_US more, up to AUDIO_TRIM_KEEP_MAX_US, and
++ * starts the buckets again, as a placement of the write position does; the
++ * drift stays, as a property of the device.
++ *
++ * Replayed on an x86-64 macOS guest's posts on a Windows host (2026-11-25, the
++ * guest busy, 192 s each, tiled to 769 s), with the device forced 20 Hz
++ * either way: no gap, the margin's least 9 to 13 ms, and the fill at a post's
++ * write 70 ms at the median, where the fixed reserve gave 97 to 99. Measured
++ * on a Windows 11 host (2026-12-02), the device forced 10 Hz fast: no gap in
++ * 834 s, where the fixed reserve had one every 260 s, the margin's least
++ * 11.8 ms; at rest and busy the fill at a post's write was 72 ms at the
++ * median, where the fixed reserve gave 105 to 107.
++ */
++#define AUDIO_TRIM_BUCKET_NS (2 * 1000000000LL)
++#define AUDIO_TRIM_LEVEL 5
++#define AUDIO_TRIM_BUCKETS 30
++#define AUDIO_TRIM_DRIFT_MIN 15
++#define AUDIO_TRIM_KEEP_US 15000
++#define AUDIO_TRIM_KEEP_STEP_US 10000
++#define AUDIO_TRIM_KEEP_MAX_US 45000
++#define AUDIO_TRIM_MAX_PPM 1000
++
++typedef struct AudioTrimBucket {
++    /* Its last read; the margin's least in it, in us. */
++    int64_t end_ns;
++    int64_t least_us;
++    /* What the offset played out from the buckets' start to its end, in us. */
++    int64_t played_us;
++} AudioTrimBucket;
++
++typedef struct AudioTrim {
++    /* The voice's frequency, in Hz. */
++    int freq;
++    /* The buckets, oldest first from @head - @buckets; the open one. */
++    AudioTrimBucket bucket[AUDIO_TRIM_BUCKETS];
++    unsigned buckets;
++    unsigned head;
++    bool open;
++    int64_t start_ns;
++    int64_t least_us;
++    /* The last read, and the offset times the time since the buckets began. */
++    int64_t read_ns;
++    int64_t played_hz_ns;
++    /* The margin kept, in us; the drift, in mHz; the offset, in Hz. */
++    int64_t keep_us;
++    int64_t drift_mhz;
++    int offset_hz;
++} AudioTrim;
++
++/* @mhz in whole hertz, halves away from zero. */
++static inline int64_t audio_trim_round(int64_t mhz)
++{
++    return mhz >= 0 ? (mhz + 500) / 1000 : -((-mhz + 500) / 1000);
++}
++
++/* @mhz within AUDIO_TRIM_MAX_PPM of the voice's frequency. */
++static inline int64_t audio_trim_clamp(const AudioTrim *t, int64_t mhz)
++{
++    int64_t max = (int64_t)t->freq * AUDIO_TRIM_MAX_PPM / 1000;
++
++    return MIN(MAX(mhz, -max), max);
++}
++
++/* A voice of @freq Hz, with no drift known. */
++static inline void audio_trim_init(AudioTrim *t, int freq)
++{
++    memset(t, 0, sizeof(*t));
++    t->freq = freq;
++    t->keep_us = AUDIO_TRIM_KEEP_US;
++}
++
++/*
++ * The buckets start again, at a placement of the write position: the offset
++ * is the drift's alone until two buckets show the level.
++ */
++static inline void audio_trim_restart(AudioTrim *t)
++{
++    t->buckets = 0;
++    t->head = 0;
++    t->open = false;
++    t->played_hz_ns = 0;
++    t->offset_hz = audio_trim_round(audio_trim_clamp(t, -t->drift_mhz));
++}
++
++/* The audio ran out before the write cursor: keep more, and start again. */
++static inline void audio_trim_gap(AudioTrim *t)
++{
++    t->keep_us = MIN(t->keep_us + AUDIO_TRIM_KEEP_STEP_US,
++                     AUDIO_TRIM_KEEP_MAX_US);
++    audio_trim_restart(t);
++}
++
++/* The bucket @i back from the newest. */
++static inline const AudioTrimBucket *audio_trim_bucket(const AudioTrim *t,
++                                                         unsigned i)
++{
++    return &t->bucket[(t->head + AUDIO_TRIM_BUCKETS - 1 - i) %
++                      AUDIO_TRIM_BUCKETS];
++}
++
++/*
++ * The drift, in mHz: the least squares slope of the buckets' least margins
++ * with what the offset played out added back, in us a second, times the
++ * frequency, negated (a margin that falls is a device that plays fast).
++ */
++static inline int64_t audio_trim_drift(const AudioTrim *t)
++{
++    double n = t->buckets, sx = 0, sy = 0, sxx = 0, sxy = 0, d, mhz;
++    int64_t t0 = audio_trim_bucket(t, t->buckets - 1)->end_ns;
++    unsigned i;
++
++    for (i = 0; i < t->buckets; i++) {
++        const AudioTrimBucket *b = audio_trim_bucket(t, i);
++        double x = (double)(b->end_ns - t0) / 1e9;
++        double y = (double)(b->least_us + b->played_us);
++
++        sx += x;
++        sy += y;
++        sxx += x * x;
++        sxy += x * y;
++    }
++    d = n * sxx - sx * sx;
++    if (d <= 0) {
++        return t->drift_mhz;
++    }
++    mhz = -(n * sxy - sx * sy) / d * t->freq / 1000;
++    return audio_trim_clamp(t, (int64_t)(mhz >= 0 ? mhz + 0.5 : mhz - 0.5));
++}
++
++/*
++ * A read of the voice at @now_ns with its audio flowing, @margin_us past the
++ * write cursor. Returns whether the offset changed.
++ */
++static inline bool audio_trim_read(AudioTrim *t, int64_t now_ns,
++                                    int64_t margin_us)
++{
++    AudioTrimBucket *b;
++    int64_t level, mhz;
++    unsigned i;
++    int old = t->offset_hz;
++
++    if (!t->open) {
++        t->open = true;
++        t->start_ns = now_ns;
++        t->read_ns = now_ns;
++        t->least_us = margin_us;
++        return false;
++    }
++    t->played_hz_ns += (int64_t)t->offset_hz * (now_ns - t->read_ns);
++    t->read_ns = now_ns;
++    t->least_us = MIN(t->least_us, margin_us);
++    if (now_ns - t->start_ns < AUDIO_TRIM_BUCKET_NS) {
++        return false;
++    }
++
++    b = &t->bucket[t->head];
++    b->end_ns = now_ns;
++    b->least_us = t->least_us;
++    b->played_us = t->played_hz_ns / ((int64_t)t->freq * 1000);
++    t->head = (t->head + 1) % AUDIO_TRIM_BUCKETS;
++    t->buckets = MIN(t->buckets + 1, AUDIO_TRIM_BUCKETS);
++    t->start_ns = now_ns;
++    t->least_us = margin_us;
++
++    if (t->buckets >= AUDIO_TRIM_DRIFT_MIN) {
++        t->drift_mhz = audio_trim_drift(t);
++    }
++    mhz = -t->drift_mhz;
++    if (t->buckets >= 2) {
++        level = INT64_MAX;
++        for (i = 0; i < MIN(t->buckets, AUDIO_TRIM_LEVEL); i++) {
++            level = MIN(level, audio_trim_bucket(t, i)->least_us);
++        }
++        /* 1 Hz a millisecond: 1 mHz a microsecond. */
++        mhz += level - t->keep_us;
++    }
++    t->offset_hz = audio_trim_round(audio_trim_clamp(t, mhz));
++    return t->offset_hz != old;
++}
++
++#endif /* AUDIO_TRIM_H */
+diff --git a/tests/unit/test-audio-rate.c b/tests/unit/test-audio-rate.c
+index efdd78b..e9bcd00 100644
+--- a/tests/unit/test-audio-rate.c
++++ b/tests/unit/test-audio-rate.c
+@@ -1,26 +1,32 @@
+ /*
+- * The mixing engine's resampler (audio/mixeng.c) as a playback voice's trim
+- * moves its rate (st_rate_set_out_mhz): the output stays on the input's
+- * curve, with no step where the rate changes.
++ * The mixing engine's resampler (audio/mixeng.c): what it leaves of a tone and
++ * adds to it, and as a playback voice's trim moves its rate
++ * (st_rate_set_out_mhz) the output stays on the input's curve, with no step
++ * where the rate changes. And what the engine passes at equal rates.
+  *
+  * SPDX-License-Identifier: MIT
+  */
+ 
+ #include "qemu/osdep.h"
++#include <float.h>
+ #include <math.h>
++#include "qemu/bswap.h"
+ #include "audio/audio_int.h"
+ 
+ #define TONE_HZ 997.0
+ #define AMPLITUDE 1073741824.0  /* half of a 32-bit sample's range */
++/* The input frames the converter's filter spans, and those it delays by. */
++#define TAPS 64
++#define DELAY 31
+ 
+-/* The input stream: a sine of TONE_HZ at @inrate, both channels. */
+-static struct st_sample *tone(int inrate, size_t frames)
++/* The input stream: a sine of @hz at @inrate, both channels. */
++static struct st_sample *tone_of(double hz, int inrate, size_t frames)
+ {
+     struct st_sample *in = g_new(struct st_sample, frames);
+     size_t i;
+ 
+     for (i = 0; i < frames; i++) {
+-        double v = AMPLITUDE * sin(2 * M_PI * TONE_HZ * i / inrate);
++        double v = AMPLITUDE * sin(2 * M_PI * hz * i / inrate);
+ 
+         in[i].l = v;
+         in[i].r = -v;
+@@ -28,16 +34,24 @@ static struct st_sample *tone(int inrate, size_t frames)
+     return in;
+ }
+ 
++static struct st_sample *tone(int inrate, size_t frames)
++{
++    return tone_of(TONE_HZ, inrate, frames);
++}
++
+ /*
+  * Resample @inrate's tone in pieces of 10 ms of input, the output rate set
+  * to @out_mhz[k] millihertz from piece @every * k on (0: the rate as made),
+  * and return the largest distance of an output frame from the tone at the
+  * input position the output frame stands for: the sum of the increments
+- * before it, each 1000 * @inrate / the output rate then. Linear interpolation
+- * of the tone at 44100 Hz or more strays from it by at most 0.0026 of its
+- * amplitude; a frame dropped or repeated, or the interpolation's fraction
+- * lost, moves an output frame by up to 0.14 of it. @made is the output frames
+- * made, and @want the output frames the rates set make of the pieces.
++ * before it, each 1000 * @inrate / the output rate then, less the filter's
++ * delay where the rate converts. The filter's own ripple moves the tone by
++ * up to 0.00003 of its amplitude; a frame dropped or repeated, or the
++ * interpolation's fraction lost, moves an output frame by up to 0.14 of it.
++ * The first frames, which the filter makes of the silence before the tone
++ * too, are not compared.
++ * @made is the output frames made, and @want the output frames the rates set
++ * make of the pieces.
+  */
+ static double run(int inrate, int outrate, const int64_t *out_mhz,
+                   size_t steps, size_t every, size_t pieces, size_t *made_out,
+@@ -50,6 +64,7 @@ static double run(int inrate, int outrate, const int64_t *out_mhz,
+     double pos = 0, inc = (double)inrate / outrate, worst = 0;
+     double frames_per_piece = (double)piece * outrate / inrate, want = 0;
+     size_t made = 0, k, i;
++    int delay = inrate != outrate || out_mhz[0] ? DELAY : 0;
+ 
+     for (k = 0; k < pieces; k++) {
+         size_t isamp, osamp = piece * 2;
+@@ -67,10 +82,13 @@ static double run(int inrate, int outrate, const int64_t *out_mhz,
+         st_rate_flow(rate, in + taken, out + made, &isamp, &osamp);
+         taken += isamp;
+         for (i = made; i < made + osamp; i++) {
+-            double at = AMPLITUDE * sin(2 * M_PI * TONE_HZ * pos / inrate);
++            double at = AMPLITUDE * sin(2 * M_PI * TONE_HZ * (pos - delay) /
++                                        inrate);
+ 
+-            worst = MAX(worst, fabs((double)out[i].l - at) / AMPLITUDE);
+-            worst = MAX(worst, fabs((double)out[i].r + at) / AMPLITUDE);
++            if (!delay || pos >= TAPS) {
++                worst = MAX(worst, fabs((double)out[i].l - at) / AMPLITUDE);
++                worst = MAX(worst, fabs((double)out[i].r + at) / AMPLITUDE);
++            }
+             pos += inc;
+         }
+         made += osamp;
+@@ -98,7 +116,7 @@ static void test_trim_48k(void)
+     double want, worst = run(48000, 44100, out_mhz, ARRAY_SIZE(out_mhz), 200,
+                              1200, &made, &want);
+ 
+-    g_assert_cmpfloat(worst, <, 0.004);
++    g_assert_cmpfloat(worst, <, 0.00005);
+     g_assert_cmpfloat(fabs(made - want), <=, 2);
+     /* 2 s at each rate, the first and the fifth the device's own. */
+     g_assert_cmpfloat(fabs(want - 2 * (44100 * 2 + 44136 + 44056 + 44101 +
+@@ -106,24 +124,491 @@ static void test_trim_48k(void)
+ }
+ 
+ /*
+- * A voice at its device's own rate copies its input until its trim first
+- * sets a rate, then interpolates, also when the trim comes back to the rate
+- * as made: going back to copying would drop the frame the interpolation
+- * holds, a step in the output.
++ * A voice at its device's own rate, trimmed from its start as dsound's is,
++ * interpolates also when the trim comes back to the rate as made: going back
++ * to copying would drop the frames the filter delays, a step in the output.
+  */
+ static void test_trim_equal_rates(void)
+ {
+     static const int64_t out_mhz[] = {
+-        0, 44100000 + 5000, 44100000, 44100000 - 3000, 44100000,
++        48000000 + 5000, 48000000, 48000000 - 3000, 48000000,
+     };
+     size_t made;
+-    double want, worst = run(44100, 44100, out_mhz, ARRAY_SIZE(out_mhz), 100,
+-                             600, &made, &want);
++    double want, worst;
+ 
+-    g_assert_cmpfloat(worst, <, 0.004);
++    st_rate_prepare_trim();
++    worst = run(48000, 48000, out_mhz, ARRAY_SIZE(out_mhz), 100, 600, &made,
++                &want);
++    g_assert_cmpfloat(worst, <, 0.00005);
+     g_assert_cmpfloat(fabs(made - want), <=, 2);
+ }
+ 
++/*
++ * A voice that copies its input and is trimmed after a second goes on with no
++ * step: the frame after the last it copied comes next. Only the output made
++ * falls short, once, by the frames the filter takes past the one it makes.
++ */
++static void test_trim_midway(void)
++{
++    const size_t piece = 480, pieces = 300;
++    static const int64_t out_mhz[] = { 48000000 + 5000, 48000000 - 5000 };
++    size_t r;
++
++    for (r = 0; r < ARRAY_SIZE(out_mhz); r++) {
++        g_autofree struct st_sample *in = tone(48000, piece * pieces);
++        g_autofree struct st_sample *out = g_new0(struct st_sample, piece * 2);
++        void *rate = st_rate_start(48000, 48000);
++        double pos = 0, inc = 1, worst = 0, made = 0;
++        size_t k, i;
++
++        for (k = 0; k < pieces; k++) {
++            size_t isamp = piece, osamp = piece * 2;
++
++            if (k == 100) {
++                g_assert_cmpfloat(made, ==, piece * k);
++                g_assert_cmpfloat(worst, <, 1e-6);
++                st_rate_set_out_mhz(rate, 48000, out_mhz[r]);
++                inc = (double)((48000ULL << 32) * 1000 /
++                               (uint64_t)out_mhz[r]) / 4294967296.0;
++            }
++            g_assert_cmpuint(st_rate_frames_out(rate, piece), >=,
++                             k == 100 ? piece - DELAY - 3 : piece - 1);
++            st_rate_flow(rate, in + piece * k, out, &isamp, &osamp);
++            g_assert_cmpuint(isamp, ==, piece);
++            for (i = 0; i < osamp; i++) {
++                double at = AMPLITUDE * sin(2 * M_PI * TONE_HZ * pos / 48000);
++
++                worst = MAX(worst, fabs((double)out[i].l - at) / AMPLITUDE);
++                worst = MAX(worst, fabs((double)out[i].r + at) / AMPLITUDE);
++                pos += inc;
++            }
++            made += osamp;
++        }
++        g_assert_cmpfloat(worst, <, 0.00005);
++        g_assert_cmpfloat(fabs(made + DELAY - piece * 100 -
++                               piece * 200 / inc), <=, 3);
++        st_rate_stop(rate);
++    }
++}
++
++/*
++ * The part of @out's frames, @n of them, a second's, that is the tone of @hz,
++ * as its level against AMPLITUDE in dB, and what is not, in dB of the tone.
++ */
++static void measure(const struct st_sample *out, size_t n, double hz,
++                    double *level_db, double *rest_db)
++{
++    double re = 0, im = 0, total = 0, power;
++    size_t i;
++
++    for (i = 0; i < n; i++) {
++        double v = out[i].l / AMPLITUDE, a = 2 * M_PI * hz * i / n;
++
++        re += v * cos(a) * 2 / n;
++        im += v * sin(a) * 2 / n;
++        total += v * v / n;
++    }
++    power = (re * re + im * im) / 2;
++    *level_db = 10 * log10(power * 2);
++    *rest_db = 10 * log10(fabs(total - power) / power + 1e-20);
++}
++
++/*
++ * A tone of any pitch up to 20 kHz comes out of the converter at its own
++ * level, with nothing added within 90 dB of it: from 48 kHz to a trim of the
++ * same rate and to 44.1 kHz, and from 44.1 kHz to 48 kHz. Interpolating
++ * between two frames gave -22 dB at 10 kHz and -9 dB at 18 kHz.
++ */
++static void test_tones(void)
++{
++    static const int rates[][2] = {
++        { 48000, 48020 }, { 48000, 44100 }, { 44100, 48000 },
++    };
++    static const int hz[] = { 100, 997, 3000, 6000, 10000, 14000, 18000,
++                              19500 };
++    size_t r, h;
++
++    for (r = 0; r < ARRAY_SIZE(rates); r++) {
++        for (h = 0; h < ARRAY_SIZE(hz); h++) {
++            size_t isamp = rates[r][0] * 5 / 4, osamp = rates[r][1] * 5 / 4;
++            struct st_sample *in = tone_of(hz[h], rates[r][0], isamp);
++            struct st_sample *out = g_new0(struct st_sample, osamp);
++            void *rate = st_rate_start(rates[r][0], rates[r][1]);
++            double level, rest;
++
++            st_rate_flow(rate, in, out, &isamp, &osamp);
++            measure(out + 100, rates[r][1], hz[h], &level, &rest);
++            g_test_message("%d to %d Hz, %d Hz: level %.3f dB, the rest "
++                           "%.1f dB", rates[r][0], rates[r][1], hz[h], level,
++                           rest);
++            g_assert_cmpfloat(fabs(level), <, 0.05);
++            g_assert_cmpfloat(rest, <, -90);
++            st_rate_stop(rate);
++            g_free(in);
++            g_free(out);
++        }
++    }
++}
++
++/*
++ * Float samples go through the mixing engine as they came at equal rates, those
++ * over full scale too, and a converter's keep what is over it: only a voice
++ * of integer samples cuts them, as they leave.
++ */
++static void test_over_full_scale(void)
++{
++    static const float in[] = { 0, 0.25f, -1, 1, 1.5f, -1.75f, 3, 1e-6f };
++    float out[ARRAY_SIZE(in)];
++    int16_t cut[ARRAY_SIZE(in)];
++    size_t frames = ARRAY_SIZE(in) / 2, isamp = frames, osamp = frames, i;
++    struct st_sample conv[ARRAY_SIZE(in) / 2], mix[ARRAY_SIZE(in) / 2] = { };
++    struct st_sample *high, *made;
++    double top = 0;
++    void *rate = st_rate_start(48000, 48000);
++
++    mixeng_conv_float[1][0](conv, in, frames);
++    st_rate_flow_mix(rate, conv, mix, &isamp, &osamp);
++    g_assert_cmpuint(osamp, ==, frames);
++    mixeng_clip_float[1][0](out, mix, frames);
++    for (i = 0; i < ARRAY_SIZE(in); i++) {
++        g_assert_cmpfloat(fabsf(out[i] - in[i]), <=, 1.0f / 2147483648.0f);
++    }
++    mixeng_clip[1][1][0][1](cut, mix, frames);
++    g_assert_cmpint(cut[4], ==, INT16_MAX);
++    g_assert_cmpint(cut[5], ==, INT16_MIN);
++    g_assert_cmpint(cut[1], ==, 8192);
++    st_rate_stop(rate);
++
++    /* A tone 3.5 dB over full scale, converted. */
++    isamp = osamp = 48000;
++    high = tone(48000, isamp);
++    for (i = 0; i < isamp; i++) {
++        high[i].l *= 3;
++    }
++    made = g_new0(struct st_sample, osamp);
++    rate = st_rate_start(48000, 44100);
++    st_rate_flow(rate, high, made, &isamp, &osamp);
++    for (i = 0; i < osamp; i++) {
++        top = MAX(top, made[i].l / 2147483648.0);
++    }
++    g_assert_cmpfloat(top, >, 1.499);
++    g_assert_cmpfloat(top, <, 1.501);
++    st_rate_stop(rate);
++    g_free(high);
++    g_free(made);
++}
++
++/* 3 dB and 12 dB over full scale, both signs, and full scale's own edges. */
++static const float loud[] = {
++    1.4125f, -1.4125f, 3.981f, -3.981f, 1.02f, -1.02f, 1, -1,
++};
++
++/* @v, a sample of @bits, @sign and byte order as they are, of full scale. */
++static double sample_of(const void *buf, size_t i, int bits, bool sign,
++                        bool swap)
++{
++    uint32_t v;
++
++    switch (bits) {
++    case 8:
++        v = ((const uint8_t *)buf)[i];
++        break;
++    case 16:
++        v = ((const uint16_t *)buf)[i];
++        v = swap ? bswap16(v) : v;
++        break;
++    default:
++        v = ((const uint32_t *)buf)[i];
++        v = swap ? bswap32(v) : v;
++        break;
++    }
++    v <<= 32 - bits;
++    return (int32_t)(sign ? v : v ^ 0x80000000u) / 2147483648.0;
++}
++
++/*
++ * Samples over full scale leave every integer voice as full scale of their
++ * own sign, in each width, sign, byte order and channel count. In the byte
++ * order that is not the host's, full scale left in the host's: 0x7fff as -129.
++ */
++static void test_cut_formats(void)
++{
++    struct st_sample s[ARRAY_SIZE(loud)];
++    int nch, sign, swap, bits;
++    size_t i;
++
++    mixeng_conv_float[0][0](s, loud, ARRAY_SIZE(loud));
++    for (nch = 0; nch < 2; nch++) {
++        for (sign = 0; sign < 2; sign++) {
++            for (swap = 0; swap < 2; swap++) {
++                for (bits = 0; bits < 3; bits++) {
++                    uint32_t out[ARRAY_SIZE(loud) * 2];
++                    double step = 1.0 / (1 << ((8 << bits) - 1 > 24 ? 24 :
++                                               (8 << bits) - 1));
++
++                    mixeng_clip[nch][sign][swap][bits](out, s,
++                                                       ARRAY_SIZE(loud));
++                    for (i = 0; i < ARRAY_SIZE(loud) * (nch + 1); i++) {
++                        double v = sample_of(out, i, 8 << bits, sign,
++                                             swap && bits);
++
++                        g_assert_cmpfloat(fabs(v - copysign(1, loud[i /
++                                                   (nch + 1)])), <=, step);
++                    }
++                }
++            }
++        }
++    }
++}
++
++/*
++ * What a float voice's samples come to, through the engine's steps in the
++ * order a playback voice's take them, and a recording's: converted, at a
++ * volume, resampled, summed with the other voices' and cut. The volume's and
++ * the resampler's products do not fit in 64 bits for a sample over full
++ * scale, and turned its sign.
++ */
++static void test_loud_steps(void)
++{
++    static const double volume[] = { 1, 0.5, 1.0 / 255 };
++    /* The voices summed, each at @loud. */
++    static const int voices[] = { 1, 2, 16 };
++    static const int outrate[] = { 48000, 48020, 44100 };
++    size_t v, n, r, i, k;
++    int j;
++
++    for (v = 0; v < ARRAY_SIZE(volume); v++) {
++        for (n = 0; n < ARRAY_SIZE(voices); n++) {
++            for (r = 0; r < ARRAY_SIZE(outrate); r++) {
++                for (i = 0; i < ARRAY_SIZE(loud); i++) {
++                    struct mixeng_volume vol = {
++                        .l = volume[v] * 4294967296.0,
++                        .r = volume[v] * 4294967296.0,
++                    };
++                    struct st_sample mix[256] = { };
++                    double want = loud[i] * volume[v] * voices[n];
++                    double cut = MAX(-1, MIN(want, 1));
++                    int16_t s16[2];
++                    float f32[2];
++
++                    for (j = 0; j < voices[n]; j++) {
++                        void *rate = st_rate_start(48000, outrate[r]);
++                        size_t isamp = 256, osamp = 200;
++                        struct st_sample in[256];
++                        float guest[512];
++
++                        /* The two channels in opposite signs. */
++                        for (k = 0; k < 256; k++) {
++                            guest[2 * k] = loud[i];
++                            guest[2 * k + 1] = -loud[i];
++                        }
++                        mixeng_conv_float[1][0](in, guest, 256);
++                        mixeng_volume(in, 256, &vol);
++                        st_rate_flow_mix(rate, in, mix, &isamp, &osamp);
++                        g_assert_cmpuint(osamp, ==, 200);
++                        st_rate_stop(rate);
++                    }
++                    /* Past the filter's start, a constant input. */
++                    mixeng_clip_float[1][0](f32, mix + 150, 1);
++                    g_assert_cmpfloat(fabs(f32[0] / want - 1), <, 0.0001);
++                    g_assert_cmpfloat(fabs(f32[1] / want + 1), <, 0.0001);
++                    mixeng_clip[1][1][0][1](s16, mix + 150, 1);
++                    g_assert_cmpfloat(fabs(s16[0] / 32768.0 - cut), <, 0.0001);
++                    g_assert_cmpfloat(fabs(s16[1] / 32768.0 + cut), <, 0.0001);
++                }
++            }
++        }
++    }
++}
++
++/*
++ * No float a guest or a host may hand the engine comes out with its sign
++ * turned, through a volume and a sum of 16 voices.
++ */
++static void test_any_float(void)
++{
++    static const float in[] = {
++        1e3f, -1e3f, 1e9f, -1e9f, 1e30f, -1e30f, FLT_MAX, -FLT_MAX,
++        INFINITY, -INFINITY,
++    };
++    struct mixeng_volume vol = { .l = 1ULL << 32, .r = 1ULL << 32 };
++    struct st_sample s;
++    float none = NAN;
++    int16_t cut[2];
++    size_t i;
++
++    for (i = 0; i < ARRAY_SIZE(in); i++) {
++        mixeng_conv_float[0][0](&s, &in[i], 1);
++        mixeng_volume(&s, 1, &vol);
++        s.l *= 16;
++        s.r *= 16;
++        mixeng_clip[1][1][0][1](cut, &s, 1);
++        g_assert_cmpint(cut[0], ==, in[i] > 0 ? INT16_MAX : INT16_MIN);
++        g_assert_cmpint(cut[1], ==, in[i] > 0 ? INT16_MAX : INT16_MIN);
++    }
++    mixeng_conv_float[0][0](&s, &none, 1);
++    g_assert_cmpint(s.l, ==, 0);
++}
++
++/*
++ * A loud game's sound through a dsound voice's arithmetic: a macOS guest's
++ * float mix of fourteen tones, 55 Hz to 15.8 kHz, its peak @db over full
++ * scale, converted, at a volume, resampled at the rates dsound's trim sets,
++ * and written as float or as 16 bits. Returns how far what the voice writes is
++ * from the guest's own sound, cut at full scale where it is 16 bits, in dB of
++ * it, and in @cut_db what the cut itself takes.
++ */
++static double dsound_path(double db, double volume, bool f32, double *cut_db)
++{
++    static const int hz[] = { 55, 110, 165, 277, 440, 659, 987, 1480, 2217,
++                              3729, 5587, 8371, 11839, 15803 };
++    /* The trim's offsets at 48 kHz, up to its 1000 ppm, half a second each. */
++    static const int trim_hz[] = { 0, 20, 48, 7, -15, -48 };
++    const size_t period = 4096, periods = 3 * 48000 / 4096;
++    g_autofree float *guest = g_new(float, 2 * period);
++    g_autofree struct st_sample *conv = g_new(struct st_sample, period);
++    g_autofree struct st_sample *mix = g_new(struct st_sample, 2 * period);
++    g_autofree float *out = g_new(float, 4 * period);
++    struct mixeng_volume vol = {
++        .l = volume * 4294967296.0, .r = volume * 4294967296.0,
++    };
++    double peak = 0, pos = 0, inc = 1, sig = 0, err = 0, cuts = 0, v;
++    void *rate;
++    size_t p, i, h;
++    int trim = -1;
++
++#define MIX(at) \
++    ({ \
++        double sum_ = 0; \
++        for (h = 0; h < ARRAY_SIZE(hz); h++) { \
++            sum_ += (h < 5 ? 1.0 : h < 10 ? 0.6 : 0.35) * \
++                    sin(2 * M_PI * hz[h] * (at) / 48000 + h * h * 0.9); \
++        } \
++        sum_; \
++    })
++    for (i = 0; i < 48000; i++) {
++        peak = MAX(peak, fabs(MIX(i)));
++    }
++    peak = pow(10, db / 20) / peak;
++
++    st_rate_prepare_trim();
++    rate = st_rate_start(48000, 48000);
++    for (p = 0; p < periods; p++) {
++        size_t isamp = period, osamp = 2 * period;
++        int want = trim_hz[p * period * 2 / 48000];
++
++        if (want != trim) {
++            trim = want;
++            st_rate_set_out_mhz(rate, 48000, (48000 + trim) * 1000LL);
++            inc = (double)((48000ULL << 32) * 1000 /
++                           ((48000 + trim) * 1000ULL)) / 4294967296.0;
++        }
++        for (i = 0; i < period; i++) {
++            guest[2 * i] = MIX(p * period + i) * peak;
++            guest[2 * i + 1] = -guest[2 * i];
++        }
++        mixeng_conv_float[1][0](conv, guest, period);
++        mixeng_volume(conv, period, &vol);
++        mixeng_clear(mix, 2 * period);
++        st_rate_flow_mix(rate, conv, mix, &isamp, &osamp);
++        g_assert_cmpuint(isamp, ==, period);
++        if (f32) {
++            mixeng_clip_float[1][0](out, mix, osamp);
++        } else {
++            g_autofree int16_t *s16 = g_new(int16_t, 2 * osamp);
++
++            mixeng_clip[1][1][0][1](s16, mix, osamp);
++            for (i = 0; i < 2 * osamp; i++) {
++                out[i] = s16[i] / 32768.0f;
++            }
++        }
++        for (i = 0; i < osamp; i++) {
++            if (pos >= TAPS) {
++                v = MIX(pos - DELAY) * peak * volume;
++                if (!f32) {
++                    cuts += (v - MAX(-1, MIN(v, 1))) * (v - MAX(-1, MIN(v, 1)));
++                    v = MAX(-1, MIN(v, 1));
++                }
++                sig += v * v;
++                err += MAX((out[2 * i] - v) * (out[2 * i] - v),
++                           (out[2 * i + 1] + v) * (out[2 * i + 1] + v));
++            }
++            pos += inc;
++        }
++    }
++#undef MIX
++    st_rate_stop(rate);
++    *cut_db = 10 * log10(cuts / sig + 1e-20);
++    return 10 * log10(err / sig);
++}
++
++static void test_dsound_path(void)
++{
++    static const double db[] = { -6, 0, 3, 12 };
++    static const double volume[] = { 1, 0.5 };
++    size_t d, v;
++    int f32;
++
++    for (d = 0; d < ARRAY_SIZE(db); d++) {
++        for (v = 0; v < ARRAY_SIZE(volume); v++) {
++            for (f32 = 0; f32 < 2; f32++) {
++                double cut_db, err = dsound_path(db[d], volume[v], f32,
++                                                 &cut_db);
++
++                g_test_message("peak %+.0f dB at volume %.1f to %s: %.1f dB "
++                               "off the guest's own%s (the cut itself: %.1f "
++                               "dB)", db[d], volume[v], f32 ? "f32" : "s16",
++                               err, f32 ? "" : " cut at full scale", cut_db);
++                /* 16 bits are cut short of up to a step, -65 dB of the
++                 * quietest of these. */
++                g_assert_cmpfloat(err, <, f32 ? -85 : -65);
++            }
++        }
++    }
++}
++
++/*
++ * What a second of a voice costs the thread that runs it, holding the BQL:
++ * with -m perf alone. The filter's making is a voice's opening, not its run.
++ */
++static void test_cost(void)
++{
++    static const int rates[][2] = {
++        { 48000, 48000 }, { 48000, 48020 }, { 48000, 44100 },
++    };
++    size_t r, k;
++    double secs;
++
++    if (!g_test_perf()) {
++        g_test_skip("run with -m perf");
++        return;
++    }
++    g_test_timer_start();
++    st_rate_prepare_trim();
++    secs = g_test_timer_elapsed();
++    g_test_message("a filter made in %.0f us", secs * 1e6);
++    for (r = 0; r < ARRAY_SIZE(rates); r++) {
++        struct st_sample *in = tone(48000, 48000);
++        struct st_sample *out = g_new0(struct st_sample, 49000);
++        void *rate = st_rate_start(rates[r][0], rates[r][1]);
++
++        g_test_timer_start();
++        for (k = 0; k < 20; k++) {
++            size_t isamp = 48000, osamp = 49000;
++
++            st_rate_flow_mix(rate, in, out, &isamp, &osamp);
++        }
++        secs = g_test_timer_elapsed() / 20;
++        g_test_minimized_result(secs, "%d to %d Hz: %.0f us for a second of "
++                                "stereo, %.1f us for a period of 4096 frames",
++                                rates[r][0], rates[r][1], secs * 1e6,
++                                secs * 1e6 * 4096 / 48000);
++        st_rate_stop(rate);
++        g_free(in);
++        g_free(out);
++    }
++}
++
+ /* A rate never trimmed copies its input frame for frame. */
+ static void test_untrimmed_copies(void)
+ {
+@@ -139,8 +624,18 @@ static void test_untrimmed_copies(void)
+ int main(int argc, char **argv)
+ {
+     g_test_init(&argc, &argv, NULL);
++    /* Each check says its own failure. */
++    g_test_set_nonfatal_assertions();
+     g_test_add_func("/audio/rate/trim-48k", test_trim_48k);
+     g_test_add_func("/audio/rate/trim-equal-rates", test_trim_equal_rates);
+     g_test_add_func("/audio/rate/untrimmed-copies", test_untrimmed_copies);
++    g_test_add_func("/audio/rate/trim-midway", test_trim_midway);
++    g_test_add_func("/audio/rate/tones", test_tones);
++    g_test_add_func("/audio/rate/over-full-scale", test_over_full_scale);
++    g_test_add_func("/audio/mixeng/cut-formats", test_cut_formats);
++    g_test_add_func("/audio/mixeng/loud-steps", test_loud_steps);
++    g_test_add_func("/audio/mixeng/any-float", test_any_float);
++    g_test_add_func("/audio/mixeng/dsound-path", test_dsound_path);
++    g_test_add_func("/audio/rate/cost", test_cost);
+     return g_test_run();
+ }
+diff --git a/tests/unit/test-dsound-ring.c b/tests/unit/test-dsound-ring.c
+index c412da3..126d29d 100644
+--- a/tests/unit/test-dsound-ring.c
++++ b/tests/unit/test-dsound-ring.c
+@@ -18,9 +18,28 @@ static void test_reserve(void)
+ {
+     g_assert_cmpuint(dsound_reserve(44100, 4, 32768, 1000), ==, 2646 * 4);
+     g_assert_cmpuint(dsound_reserve(48000, 4, 32768, 0), ==, 2880 * 4);
+-    /* A buffer too short for it: up to the play cursor, in whole frames. */
+-    g_assert_cmpuint(dsound_reserve(48000, 6, 6000, 1001), ==, 4998);
+-    g_assert_cmpuint(dsound_reserve(44100, 4, 32768, 32764), ==, 4);
++    /* A buffer too short for it: a frame short of the play cursor. */
++    g_assert_cmpuint(dsound_reserve(48000, 6, 6000, 1002), ==, 4992);
++    g_assert_cmpuint(dsound_reserve(44100, 4, 32768, 32764), ==, 0);
++}
++
++/*
++ * Whatever the write cursor's lead, a buffer shorter than the reserve leaves
++ * the voice a frame to write at least: 16-bit stereo at 48000 Hz in buffers
++ * of 5.33, 10.67, 21.33 and 90 ms. A buffer the reserve filled to the play
++ * cursor had none free, and was never written.
++ */
++static void test_reserve_room(void)
++{
++    static const size_t sizes[] = { 1024, 2048, 4096, 17280 };
++    size_t i, lead;
++
++    for (i = 0; i < ARRAY_SIZE(sizes); i++) {
++        for (lead = 0; lead < sizes[i]; lead += 4) {
++            g_assert_cmpuint(lead + dsound_reserve(48000, 4, sizes[i], lead),
++                             <=, sizes[i] - 4);
++        }
++    }
+ }
+ 
+ /*
+@@ -78,13 +97,13 @@ static TrimRun trim_run(double drift_hz, int secs, int64_t phase_ns)
+ {
+     const double period_ms = 4096 * 1000.0 / 48000, grid_ms = 1000.0 / 24;
+     const double reserve_ms = 60, freq = 44100;
+-    DSoundTrim t;
++    AudioTrim t;
+     TrimRun r = { .least_ms = 1e9 };
+     double margin = reserve_ms, now = 0, next_read = 10;
+     int64_t k = 0;
+ 
+-    dsound_trim_init(&t, 44100);
+-    dsound_trim_restart(&t);
++    audio_trim_init(&t, 44100);
++    audio_trim_restart(&t);
+     while (now < secs * 1000.0) {
+         /* Post k, on the first line of the grid past its audio's place. */
+         double post = (int64_t)((k * period_ms + phase_ns / 1e6) / grid_ms + 1)
+@@ -97,13 +116,13 @@ static TrimRun trim_run(double drift_hz, int secs, int64_t phase_ns)
+         if (!k) {
+             /* Until audio comes, the write position keeps its place. */
+             margin = reserve_ms;
+-            dsound_trim_restart(&t);
++            audio_trim_restart(&t);
+         } else if (margin < 0) {
+             r.gaps++;
+-            dsound_trim_gap(&t);
++            audio_trim_gap(&t);
+             margin = reserve_ms;
+         } else {
+-            dsound_trim_read(&t, (int64_t)(now * 1e6),
++            audio_trim_read(&t, (int64_t)(now * 1e6),
+                              (int64_t)(margin * 1000));
+         }
+         if (now >= secs * 500.0) {
+@@ -133,8 +152,8 @@ static void test_trim_level(void)
+         TrimRun r = trim_run(0, 600, phase);
+ 
+         g_assert_cmpuint(r.gaps, ==, 0);
+-        g_assert_cmpfloat(r.least_ms, >=, DSOUND_TRIM_KEEP_US / 1000.0 - 3);
+-        g_assert_cmpfloat(r.least_ms, <=, DSOUND_TRIM_KEEP_US / 1000.0 + 3);
++        g_assert_cmpfloat(r.least_ms, >=, AUDIO_TRIM_KEEP_US / 1000.0 - 3);
++        g_assert_cmpfloat(r.least_ms, <=, AUDIO_TRIM_KEEP_US / 1000.0 + 3);
+         g_assert_cmpint(r.offset_hz, >=, -1);
+         g_assert_cmpint(r.offset_hz, <=, 1);
+     }
+@@ -153,8 +172,8 @@ static void test_trim_drift(void)
+         TrimRun r = trim_run(drift, 1200, 20833333);
+ 
+         g_assert_cmpuint(r.gaps, ==, 0);
+-        g_assert_cmpfloat(r.least_ms, >=, DSOUND_TRIM_KEEP_US / 1000.0 - 5);
+-        g_assert_cmpfloat(r.least_ms, <=, DSOUND_TRIM_KEEP_US / 1000.0 + 5);
++        g_assert_cmpfloat(r.least_ms, >=, AUDIO_TRIM_KEEP_US / 1000.0 - 5);
++        g_assert_cmpfloat(r.least_ms, <=, AUDIO_TRIM_KEEP_US / 1000.0 + 5);
+         g_assert_cmpint(r.offset_hz, >=, -drift - 2);
+         g_assert_cmpint(r.offset_hz, <=, -drift + 2);
+     }
+@@ -167,14 +186,14 @@ static void test_trim_drift(void)
+  */
+ static void test_trim_slope(void)
+ {
+-    DSoundTrim t;
++    AudioTrim t;
+     int64_t ns;
+ 
+-    dsound_trim_init(&t, 44100);
+-    dsound_trim_restart(&t);
++    audio_trim_init(&t, 44100);
++    audio_trim_restart(&t);
+     for (ns = 0; ns <= 70 * 1000000000LL; ns += 10000000) {
+         /* 37.8 us a second: the margin falls, its offset playing out none. */
+-        dsound_trim_read(&t, ns, 40000 - ns / 1000 * 378 / 10000000 -
++        audio_trim_read(&t, ns, 40000 - ns / 1000 * 378 / 10000000 -
+                                  t.played_hz_ns / 44100000);
+     }
+     g_assert_cmpint(t.drift_mhz, >=, 1667 - 50);
+@@ -187,19 +206,19 @@ static void test_trim_slope(void)
+  */
+ static void test_trim_clamp(void)
+ {
+-    DSoundTrim t;
++    AudioTrim t;
+     int64_t ns;
+ 
+-    dsound_trim_init(&t, 44100);
+-    dsound_trim_restart(&t);
++    audio_trim_init(&t, 44100);
++    audio_trim_restart(&t);
+     for (ns = 0; ns <= 10 * 1000000000LL; ns += 10000000) {
+-        dsound_trim_read(&t, ns, 500000);
++        audio_trim_read(&t, ns, 500000);
+     }
+     g_assert_cmpint(t.offset_hz, ==, 44);
+-    dsound_trim_init(&t, 48000);
+-    dsound_trim_restart(&t);
++    audio_trim_init(&t, 48000);
++    audio_trim_restart(&t);
+     for (ns = 0; ns <= 10 * 1000000000LL; ns += 10000000) {
+-        dsound_trim_read(&t, ns, 0);
++        audio_trim_read(&t, ns, 0);
+     }
+     g_assert_cmpint(t.offset_hz, ==, -15);
+ }
+@@ -210,17 +229,17 @@ static void test_trim_clamp(void)
+  */
+ static void test_trim_gap(void)
+ {
+-    DSoundTrim t;
++    AudioTrim t;
+ 
+-    dsound_trim_init(&t, 44100);
++    audio_trim_init(&t, 44100);
+     t.drift_mhz = 7400;
+-    dsound_trim_gap(&t);
++    audio_trim_gap(&t);
+     g_assert_cmpint(t.keep_us, ==, 25000);
+     g_assert_cmpuint(t.buckets, ==, 0);
+     g_assert_cmpint(t.offset_hz, ==, -7);
+-    dsound_trim_gap(&t);
+-    dsound_trim_gap(&t);
+-    dsound_trim_gap(&t);
++    audio_trim_gap(&t);
++    audio_trim_gap(&t);
++    audio_trim_gap(&t);
+     g_assert_cmpint(t.keep_us, ==, 45000);
+     g_assert_cmpint(t.drift_mhz, ==, 7400);
+ }
+@@ -231,6 +250,7 @@ int main(int argc, char **argv)
+     /* Each computation says its own failure. */
+     g_test_set_nonfatal_assertions();
+     g_test_add_func("/dsound-ring/reserve", test_reserve);
++    g_test_add_func("/dsound-ring/reserve_room", test_reserve_room);
+     g_test_add_func("/dsound-ring/cursor_frames", test_cursor_frames);
+     g_test_add_func("/dsound-ring/filled_after", test_filled_after);
+     g_test_add_func("/dsound-ring/trim_level", test_trim_level);

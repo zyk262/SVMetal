@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SVMetal v0.7.9.1-hotfix.2 — Windows Host Audio Parameter Builder, Live CoreAudio
+SVMetal Core v0.8.4.1 — Windows Host Audio Parameter Builder, Live CoreAudio
 Session Inspector, and Real QEMU DirectSound / WAV Self-Test Validator.
 
 Key hotfix.2 invariant (proven against compiled Reims-QEMU DirectSound driver):
@@ -39,10 +39,15 @@ WHDR_DONE = 0x00000001
 
 # Reims-QEMU compiled DirectSound invariants
 DSOUND_RESERVE_US = 60000
+DSOUND_STUDIO_RESERVE_US = 120000
 DSOUND_MIN_OUT_BUFFER_US = 185760
 DSOUND_STABLE_OUT_BUFFER_US = 240000
-DSOUND_MIN_IN_BUFFER_US = 92880
-DSOUND_STABLE_IN_BUFFER_US = 120000
+DSOUND_STUDIO_OUT_BUFFER_US = 400000
+# macOS AppleVirtIOSound posts 85.33 ms (32768 B @ 48kHz/2ch/f32) RX periods;
+# >= 185.76 ms capture ring gives >2x period overrun headroom with zero added capture latency
+# because dsound_read_in() always reads up to the live hardware capture cursor rpos.
+DSOUND_MIN_IN_BUFFER_US = 185760
+DSOUND_STABLE_IN_BUFFER_US = 240000
 
 
 class WAVEOUTCAPSW(ctypes.Structure):
@@ -95,29 +100,98 @@ class WAVEHDR(ctypes.Structure):
     ]
 
 
-def compute_audio_params(profile: str, sample_rate: int, buffer_samples: int) -> dict:
+def resolve_host_sample_rate(requested: str | int | None = "auto") -> dict:
     """
-    Compute safe QEMU audiodev parameters for Reims-QEMU on Windows 11.
-    Explicitly separates requested guest block size from the mandatory DirectSound
-    ring buffer (>= 185.76 ms) and steady-state trimmed hold (~72 ms).
+    Resolve effective DirectSound output sample rate (44100 or 48000 Hz).
+    When requested is 'auto' (or None/0), queries the live Windows default render endpoint
+    mix format via read-only CoreAudio COM and matches 44.1 kHz family -> 44100 Hz or
+    48 kHz family -> 48000 Hz without hardcoding a single global rate.
+    """
+    req_str = str(requested).strip().lower() if requested is not None else "auto"
+    if req_str in ("44100", "48000"):
+        rate = int(req_str)
+        return {
+            "requested": rate,
+            "resolved_rate": rate,
+            "mode": "manual",
+            "endpoint_name": None,
+            "endpoint_mix_rate": None,
+            "matched_host_exact": None,
+        }
+    if req_str not in ("auto", "0", ""):
+        raise ValueError(f"Unsupported audio_sample_rate: {requested!r} (expected 'auto', 44100, or 48000)")
+
+    endpoint_name = None
+    mix_sr = 0
+    try:
+        live = inspect_windows_coreaudio_live()
+        for ep in live.get("render_endpoints", []):
+            if ep.get("is_default"):
+                endpoint_name = ep.get("name")
+                mix_sr = int(ep.get("mix_sample_rate") or 0)
+                break
+    except Exception:
+        pass
+
+    if mix_sr in (44100, 88200, 176400):
+        resolved = 44100
+    elif mix_sr in (48000, 96000, 192000):
+        resolved = 48000
+    else:
+        resolved = 48000
+
+    return {
+        "requested": "auto",
+        "resolved_rate": resolved,
+        "mode": "auto",
+        "endpoint_name": endpoint_name,
+        "endpoint_mix_rate": mix_sr or None,
+        "matched_host_exact": (mix_sr == resolved) if mix_sr else False,
+    }
+
+
+def compute_audio_params(profile: str, sample_rate: int, buffer_samples: int, out_format: str = "auto") -> dict:
+    """
+    Compute safe QEMU audiodev parameters for SVMetal Core v0.8.4.1 on Windows 11.
+    Explicitly separates requested guest block size from the DirectSound ring buffer:
+      - low-latency / balanced: 185.76 ms ring, 60 ms reserve, 15..45 ms trim floor, s16
+      - stable:                 240.00 ms ring, 60 ms reserve, 15..45 ms trim floor, s16
+      - studio (music/DAW):     400.00 ms ring, 120 ms reserve, 100..150 ms smooth trim floor,
+                                32-bit IEEE float (f32) end-to-end headroom (auto-falls back
+                                to s16 in QEMU dsound if an endpoint returns DSERR_BADFORMAT)
     """
     assert sample_rate in (44100, 48000), f"Unsupported sample_rate: {sample_rate}"
     assert buffer_samples in (64, 128, 256, 512), f"Unsupported buffer_samples: {buffer_samples}"
-    assert profile in ("low-latency", "balanced", "stable"), f"Unsupported audio_profile: {profile}"
+    assert profile in ("low-latency", "balanced", "stable", "studio"), f"Unsupported audio_profile: {profile}"
+    fmt_req = str(out_format or "auto").strip().lower()
+    assert fmt_req in ("auto", "f32", "s16"), f"Unsupported audio_format: {out_format}"
+    eff_fmt = ("f32" if profile == "studio" else "s16") if fmt_req == "auto" else fmt_req
 
     one_block_us = round(buffer_samples * 1_000_000 / sample_rate)
 
     if profile == "low-latency":
         out_buf_us = DSOUND_MIN_OUT_BUFFER_US
         in_buf_us = DSOUND_MIN_IN_BUFFER_US
+        reserve_us = DSOUND_RESERVE_US
+        steady_hold_ms = 72.0
         timer_us = 5000
     elif profile == "balanced":
         out_buf_us = DSOUND_MIN_OUT_BUFFER_US
         in_buf_us = DSOUND_MIN_IN_BUFFER_US
+        reserve_us = DSOUND_RESERVE_US
+        steady_hold_ms = 72.0
         timer_us = 10000
-    else:  # stable
+    elif profile == "stable":
         out_buf_us = DSOUND_STABLE_OUT_BUFFER_US
         in_buf_us = DSOUND_STABLE_IN_BUFFER_US
+        reserve_us = DSOUND_RESERVE_US
+        steady_hold_ms = 72.0
+        timer_us = 10000
+    else:  # studio (DAW / music production anti-pop high-stability profile)
+        out_buf_us = DSOUND_STUDIO_OUT_BUFFER_US
+        in_buf_us = DSOUND_STABLE_IN_BUFFER_US
+        reserve_us = DSOUND_STUDIO_RESERVE_US
+        steady_hold_ms = 120.0
         timer_us = 10000
 
     return {
@@ -125,12 +199,14 @@ def compute_audio_params(profile: str, sample_rate: int, buffer_samples: int) ->
         "sample_rate": sample_rate,
         "channels": 2,
         "buffer_samples": buffer_samples,
+        "qemu_out_format": eff_fmt,
         "theoretical_one_block_ms": round(one_block_us / 1000.0, 3),
         "qemu_buffer_length_us": out_buf_us,
         "qemu_in_buffer_length_us": in_buf_us,
         "qemu_dsound_out_buffer_ms": round(out_buf_us / 1000.0, 2),
-        "qemu_dsound_reserve_ms": round(DSOUND_RESERVE_US / 1000.0, 2),
-        "expected_steady_hold_ms": 72.0,
+        "qemu_dsound_in_buffer_ms": round(in_buf_us / 1000.0, 2),
+        "qemu_dsound_reserve_ms": round(reserve_us / 1000.0, 2),
+        "expected_steady_hold_ms": steady_hold_ms,
         "qemu_timer_period_us": timer_us,
     }
 
@@ -152,12 +228,14 @@ def build_qemu_audiodev_arg(
         out_bl = max(DSOUND_MIN_OUT_BUFFER_US, int(params["qemu_buffer_length_us"]))
         in_bl = max(DSOUND_MIN_IN_BUFFER_US, int(params.get("qemu_in_buffer_length_us", DSOUND_MIN_IN_BUFFER_US)))
         tp = int(params["qemu_timer_period_us"])
+        out_fmt = str(params.get("qemu_out_format", "s16")).strip().lower()
         parts = [
             "dsound",
             "id=snd0",
             f"timer-period={tp}",
             f"out.frequency={sr}",
             f"out.channels={ch}",
+            f"out.format={out_fmt}",
             f"out.buffer-length={out_bl}",
         ]
         if include_input:
@@ -435,6 +513,7 @@ public class SVCoreAudioProbeCli {
 }
 '@
 Add-Type -TypeDefinition $code
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 [SVCoreAudioProbeCli]::Probe($TargetPid) | ConvertTo-Json -Depth 6
 """
     ps_exe = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe")
@@ -618,23 +697,25 @@ def verify_qemu_dsound_active_playback(qemu_exe: Path) -> dict:
         tone_img = tdp / "tone.img"
         tone_img.write_bytes(_build_sb16_boot_sector(fill_tone=True))
 
-        # 1. Regression control: reproduce legacy v0.7.9.1 deadlock
-        legacy = run_sb16(
+        # 1. Issue #308 (992d4da2) verification: short 10.67 ms buffer NO LONGER deadlocks at free=0!
+        short_buf = run_sb16(
             "dsound,id=snd0,timer-period=5333,out.frequency=48000,out.channels=2,out.buffer-length=10666",
             silent_img,
             dur=1.0,
         )
-        assert legacy["rc"] == 0 and legacy["max_free_bytes"] == 0 and legacy["hw_frames_played"] == 0, (
-            f"Expected legacy 10.67ms deadlock, got {legacy}"
+        assert short_buf["rc"] == 0 and (short_buf["max_free_bytes"] or 0) > 0 and short_buf["hw_frames_played"] > 0, (
+            f"Expected Issue #308 (992d4da2) fix to play on 10.67ms buffer without deadlock, got {short_buf}"
         )
-        results["legacy_10_67ms_deadlock_reproduced"] = legacy
+        results["issue_308_short_buffer_fixed_992d4da2"] = short_buf
 
-        # 2. Validate every hotfix.2 dsound profile actively plays frames
+        # 2. Validate every v0.8.4 dsound profile (including studio 400ms) actively plays frames
         for prof, sr, bs in (
             ("low-latency", 48000, 128),
             ("balanced", 48000, 256),
             ("balanced", 44100, 256),
             ("stable", 48000, 512),
+            ("studio", 48000, 512),
+            ("studio", 44100, 512),
         ):
             p = compute_audio_params(prof, sr, bs)
             arg = build_qemu_audiodev_arg("dsound", p, include_input=False)
@@ -642,7 +723,7 @@ def verify_qemu_dsound_active_playback(qemu_exe: Path) -> dict:
             assert r["rc"] == 0, f"QEMU failed for {prof}/{sr}: {r}"
             assert (r["max_free_bytes"] or 0) >= 15000, f"DirectSound free space too low for {prof}/{sr}: {r}"
             assert r["hw_frames_played"] > 1000, f"DirectSound did not play frames for {prof}/{sr}: {r}"
-            results[f"hotfix2_{prof}_{sr}"] = r
+            results[f"v084_{prof}_{sr}"] = r
 
         # 3. Validate WAV backend captures real non-zero PCM samples
         wav_path = tdp / "verify_signal.wav"
@@ -741,7 +822,7 @@ def run_self_test(qemu_exe: Path) -> int:
     active_proof = verify_qemu_dsound_active_playback(qemu_exe)
 
     report = {
-        "version": "v0.7.9.1-hotfix.2",
+        "version": "v0.8.4.1",
         "host_winmm_devices": devs,
         "host_coreaudio_live": live,
         "loopback_correlation_test": corr,
@@ -754,7 +835,7 @@ def run_self_test(qemu_exe: Path) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="SVMetal v0.7.9.1-hotfix.2 Host Audio Diagnostics & Validator")
+    ap = argparse.ArgumentParser(description="SVMetal Core v0.8.4.1 Host Audio Diagnostics & Validator")
     ap.add_argument("--list", action="store_true", help="List Windows WinMM & CoreAudio endpoints")
     ap.add_argument("--inspect-live", action="store_true", help="Inspect live CoreAudio endpoints & QEMU audio sessions")
     ap.add_argument("--pid", type=int, default=None, help="Optional target QEMU PID for --inspect-live")

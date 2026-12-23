@@ -3,6 +3,14 @@ from pathlib import Path
 from datetime import datetime
 from ctypes import wintypes as wt
 
+# Prevent UnicodeEncodeError on GBK/OEM redirected pipes under isolated `python -I`
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if hasattr(_stream, 'reconfigure'):
+            _stream.reconfigure(errors='replace')
+    except Exception:
+        pass
+
 here = Path(__file__).resolve().parent
 core_root = here.parent
 dev_root = core_root
@@ -60,7 +68,9 @@ ALLOWED_WINDOW_MODES = {'windowed', 'fullscreen'}
 ALLOWED_NICS = {'virtio-net-pci', 'vmxnet3', 'e1000-82545em'}
 ALLOWED_AUDIO_BACKENDS = {'dsound', 'wav', 'none'}
 ALLOWED_AUDIO_DEVICES = {'virtio-sound', 'usb-audio', 'hda', 'hybrid'}
-ALLOWED_AUDIO_PROFILES = {'low-latency', 'balanced', 'stable'}
+ALLOWED_AUDIO_PROFILES = {'low-latency', 'balanced', 'stable', 'studio'}
+ALLOWED_QEMU_PRIORITIES = {'normal', 'above_normal'}
+ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
 ALLOWED_DROP_TARGETS = {'desktop', 'downloads', 'dedicated'}
 STATIC_FORBIDDEN_USB = {'0bda:9210', '0e8d:7925', '32c2:0018'}
 
@@ -77,13 +87,17 @@ window_mode = str(prof.get('window_mode', 'windowed')).strip()
 assert window_mode in ALLOWED_WINDOW_MODES, f'Invalid window_mode {window_mode}'
 clipboard_enabled = bool(prof.get('clipboard', False))
 network_enabled = bool(prof.get('network', False))
+global_proxy_enabled = bool(prof.get('global_proxy', False))
+global_proxy_addr = str(prof.get('global_proxy_addr', '')).strip()
+if global_proxy_addr:
+    assert re.fullmatch(r'(127\.0\.0\.1|localhost):\d{2,5}', global_proxy_addr), f'Invalid global_proxy_addr {global_proxy_addr}'
 nic_model = str(prof.get('nic_model', 'virtio-net-pci')).strip()
 assert nic_model in ALLOWED_NICS, f'Invalid nic_model {nic_model}'
 mac_addr = str(prof.get('mac', '52:54:00:aa:bb:cc')).strip()
 assert re.fullmatch(r'([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', mac_addr), f'Invalid MAC {mac_addr}'
 tools_iso_enabled = bool(prof.get('tools_iso', False))
-tools_iso_path = core_root / 'tools-iso' / 'svmetal-tools-v082.iso'
-tools_iso_sha_file = core_root / 'tools-iso' / 'svmetal-tools-v082.iso.sha256'
+tools_iso_path = core_root / 'tools-iso' / 'svmetal-tools-v0841.iso'
+tools_iso_sha_file = core_root / 'tools-iso' / 'svmetal-tools-v0841.iso.sha256'
 
 # Resolve decoupled daily disk (env SV080_DISK_PATH -> profile.disk_path -> disks/disks.json -> local instance qcow2)
 def resolve_guest_disk():
@@ -128,15 +142,22 @@ audio_backend = str(prof.get('audio_backend', 'dsound')).strip()
 assert audio_backend in ALLOWED_AUDIO_BACKENDS, f'Invalid audio_backend {audio_backend}'
 audio_device = str(prof.get('audio_device', 'virtio-sound')).strip()
 assert audio_device in ALLOWED_AUDIO_DEVICES, f'Invalid audio_device {audio_device}'
-audio_profile = str(prof.get('audio_profile', 'balanced')).strip()
+audio_profile = str(prof.get('audio_profile', 'studio')).strip()
 assert audio_profile in ALLOWED_AUDIO_PROFILES, f'Invalid audio_profile {audio_profile}'
-audio_rate = int(prof.get('audio_sample_rate', 48000))
-assert audio_rate in (44100, 48000), f'Invalid audio_sample_rate {audio_rate}'
-audio_buf = int(prof.get('audio_buffer_samples', 256))
+audio_auto_rate = bool(prof.get('audio_auto_sample_rate', False))
+audio_rate_raw = 'auto' if audio_auto_rate else prof.get('audio_sample_rate', 'auto')
+audio_rate_info = _audio_mod.resolve_host_sample_rate(audio_rate_raw)
+audio_rate = int(audio_rate_info['resolved_rate'])
+assert audio_rate in (44100, 48000), f'Invalid resolved audio_sample_rate {audio_rate}'
+audio_buf = int(prof.get('audio_buffer_samples', 512 if audio_profile == 'studio' else 256))
 assert audio_buf in (64, 128, 256, 512), f'Invalid audio_buffer_samples {audio_buf}'
 audio_input_enabled = bool(prof.get('audio_input', False))
 audio_diag_trace_enabled = bool(prof.get('audio_diag_trace', True))
-audio_params = _audio_mod.compute_audio_params(audio_profile, audio_rate, audio_buf)
+audio_format = str(prof.get('audio_format', 'auto')).strip().lower()
+assert audio_format in ('auto', 'f32', 's16'), f'Invalid audio_format {audio_format}'
+audio_params = _audio_mod.compute_audio_params(audio_profile, audio_rate, audio_buf, out_format=audio_format)
+qemu_priority = str(prof.get('qemu_priority', 'above_normal')).strip().lower()
+assert qemu_priority in ALLOWED_QEMU_PRIORITIES, f'Invalid qemu_priority {qemu_priority}'
 
 midi_enabled = bool(prof.get('midi', False))
 midi_port = int(prof.get('midi_port', 5004))
@@ -312,7 +333,7 @@ _val_fingerprint = _sguard_mod.compute_validation_fingerprint(
     profile_path=here / 'profile.json',
     reims_dll_path=_reims_dll_path if _reims_dll_path.is_file() else None,
     manifest_path=(here / 'manifest.txt') if (here / 'manifest.txt').is_file() else None,
-    core_version='v0.8.2',
+    core_version='v0.8.4.1',
 )
 
 if mode == 'Guest':
@@ -357,11 +378,13 @@ if mode in ('Check', 'Guest'):
         _sguard_mod.write_validation_marker(root / 'passed-Check.txt', run, _val_fingerprint)
         disk_note = f'ready ({guest_disk})' if has_disk else f'deferred ({guest_disk})'
         print(
-            f'Verified SVMetal v0.8.2 config (gpu={target_gpu_name}/{target_gpu_pci}, drv={_driver_version or "N/A"}, '
-            f'mode={guest_mode}@{refresh_hz}Hz/scale={guest_scale}/win={window_mode}, '
-            f'net={network_enabled}/{nic_model}, clip={clipboard_enabled}, tools_iso={tools_iso_enabled}, '
-            f'audio={audio_enabled}/{audio_device}/{audio_backend}/{audio_profile}/{audio_rate}Hz/'
-            f'ring={audio_params["qemu_dsound_out_buffer_ms"]}ms/in={audio_input_enabled}/diag={audio_diag_trace_enabled}, '
+            f'Verified SVMetal v0.8.4.1 config (gpu={target_gpu_name}/{target_gpu_pci}, drv={_driver_version or "N/A"}, '
+            f'mode={guest_mode}@{refresh_hz}Hz/scale={guest_scale}/win={window_mode}, prio={qemu_priority}, '
+            f'net={network_enabled}/{nic_model}/global_proxy={global_proxy_enabled}({global_proxy_addr or "auto"}), '
+            f'clip={clipboard_enabled}, tools_iso={tools_iso_enabled}, '
+            f'audio={audio_enabled}/{audio_device}/{audio_backend}/{audio_profile}/{audio_params["qemu_out_format"]}/{audio_rate}Hz'
+            f'(req={audio_rate_info["requested"]},host={audio_rate_info["endpoint_name"] or "N/A"}@{audio_rate_info["endpoint_mix_rate"] or "?"}Hz)/'
+            f'ring={audio_params["qemu_dsound_out_buffer_ms"]}ms/res={audio_params["qemu_dsound_reserve_ms"]}ms/in={audio_input_enabled}/diag={audio_diag_trace_enabled}, '
             f'midi={midi_enabled}:{midi_port}, share={file_share_enabled}:{file_share_port}, '
             f'drag_drop={drag_drop_enabled}({drop_target}/:{drop_port}/ui={drop_ui_enabled}), '
             f'usb_pass={usb_passthrough_enabled}({len(usb_whitelist)}), guest_disk={disk_note}); no guest start'
@@ -428,14 +451,18 @@ if audio_enabled:
             '-device', 'hda-output,bus=hda.0,audiodev=snd0',
         ])
     if audio_diag_trace_enabled:
-        for ev in (
+        trace_events = [
             'dsound_wave_format',
             'dsound_buffer_bytes',
             'dsound_place_out',
             'dsound_trim',
+            'audio_timer_delayed',
             'virtio_snd_pcm_params',
             'virtio_snd_pcm_state',
-        ):
+        ]
+        if audio_input_enabled:
+            trace_events.append('audio_open_in')
+        for ev in trace_events:
             a.extend(['-trace', ev])
 else:
     assert '-audiodev' not in a
@@ -448,14 +475,29 @@ if tools_iso_enabled:
         '-device', 'ide-cd,bus=sata.3,drive=svtools',
     ])
 
-# Optional QEMU user-mode NAT network (default OFF => strict -nic none)
+# Optional network: either QEMU user-mode NAT or v0.8.3 Global Transparent Proxy (svnet_tproxy over -netdev socket)
+tproxy_net_port = None
+tproxy_proc = None
+tproxy_stop_file = None
+tproxy_log_fh = None
+tproxy_status_file = root / 'proxy-gw-status.json'
 if network_enabled:
     idx = a.index('-nic')
     del a[idx : idx + 2]
-    a.extend([
-        '-netdev', 'user,id=net0,ipv6=off',
-        '-device', f'{nic_model},netdev=net0,id=net0,mac={mac_addr},addr=0x3',
-    ])
+    if global_proxy_enabled:
+        s_net = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s_net.bind(('127.0.0.1', 0))
+        tproxy_net_port = s_net.getsockname()[1]
+        s_net.close()
+        a.extend([
+            '-netdev', f'socket,id=net0,connect=127.0.0.1:{tproxy_net_port}',
+            '-device', f'{nic_model},netdev=net0,id=net0,mac={mac_addr},addr=0x3',
+        ])
+    else:
+        a.extend([
+            '-netdev', 'user,id=net0,ipv6=off',
+            '-device', f'{nic_model},netdev=net0,id=net0,mac={mac_addr},addr=0x3',
+        ])
 else:
     assert '-nic' in a and a[a.index('-nic') + 1] == 'none'
     assert '-netdev' not in a
@@ -511,7 +553,7 @@ assert group in ('A', 'B')
     '\n'.join(
         _sguard_mod.redact_env_line(k, v)
         for k, v in sorted(os.environ.items())
-        if k.startswith(('SV075_', 'SV077_', 'SV078_', 'SV079_', 'SV0791_', 'SV080_', 'SVMETAL_', 'LP_NUM', 'VK_', 'LIBVA_', 'MESA_VK', 'REIMS_VGPU'))
+        if k.startswith(('SV075_', 'SV077_', 'SV078_', 'SV079_', 'SV0791_', 'SV080_', 'SV083_', 'SV084_', 'SV0841_', 'SVMETAL_', 'LP_NUM', 'VK_', 'LIBVA_', 'MESA_VK', 'REIMS_VGPU'))
     ),
     encoding='utf8'
 )
@@ -556,7 +598,13 @@ def window(pid):
 fault = re.compile(r'DEVICE[_ ]LOST|device .* was lost at|GPU (?:hang|timeout)|VK_TIMEOUT|command buffer.{0,80}tim(?:ed out|eout)|SV076 REJECT|host_WSI_create=.*ok=false|thread .*panicked', re.I)
 wsi_re = re.compile(r'host_WSI_create=(\d+)x(\d+) ok=(true|false)')
 guest_display_bad_re = re.compile(
-    rf'GET_DISPLAYS display=(?!0 )|GET_DISPLAYS .*preferred=(?!{re.escape(guest_mode)}\b)|GET_DISPLAYS .*scale120=(?!{expected_scale120}\b)|GET_DISPLAYS .*mhz=(?!{expected_mhz}\b)|SET_SCANOUT .*accepted=(?!{re.escape(guest_mode)}\b)|SV073 REJECT (?:scanout|present)=|present_input=(?!{re.escape(guest_mode)} )'
+    rf'GET_DISPLAYS display=(?!0(?:\s|$))\d+(?=\s|$)'
+    rf'|GET_DISPLAYS [^\r\n]*preferred=(?!{re.escape(guest_mode)}(?:\s|$))\d+x\d+(?=\s|$)'
+    rf'|GET_DISPLAYS [^\r\n]*scale120=(?!{expected_scale120}(?:\s|$))\d+(?=\s|$)'
+    rf'|GET_DISPLAYS [^\r\n]*mhz=(?!{expected_mhz}(?:\s|$))\d+(?=\s|$)'
+    rf'|SET_SCANOUT [^\r\n]*accepted=(?!{re.escape(guest_mode)}(?:\s|$))\d+x\d+(?=\s|$)'
+    rf'|SV073 REJECT (?:scanout|present)='
+    rf'|present_input=(?!{re.escape(guest_mode)}(?:\s|$))\d+x\d+(?=\s|$)'
 )
 
 stop = threading.Event()
@@ -631,6 +679,12 @@ audio_telemetry = {
     'dsound_trim_offset_hz': None,
     'virtio_pcm_params': None,
     'virtio_pcm_last_state': None,
+    'audio_in_opened': False,
+    'audio_in_format': None,
+    'audio_in_active': False,
+    'audio_in_activations': 0,
+    'audio_timer_delayed_count': 0,
+    'audio_timer_delayed_max_ms': 0,
     'dsound_errors': 0,
     'dsound_last_error': None,
 }
@@ -648,10 +702,17 @@ def track_audio_line(s):
                 audio_telemetry['dsound_buffer_bytes'] = int(m.group(1))
                 changed = True
         elif 'dsound_wave_format ' in s:
-            m = re.search(r'nChannels=(\d+),\s*nSamplesPerSec=(\d+).*wBitsPerSample=(\d+)', s)
+            m = re.search(r'wFormatTag=(\d+),\s*nChannels=(\d+),\s*nSamplesPerSec=(\d+).*wBitsPerSample=(\d+)', s)
             if m:
-                audio_telemetry['dsound_wave_format'] = f'{m.group(2)}Hz/{m.group(1)}ch/{m.group(3)}bit'
+                tag = 'f32' if int(m.group(1)) == 3 else 'pcm'
+                audio_telemetry['dsound_wave_format'] = f'{m.group(3)}Hz/{m.group(2)}ch/{m.group(4)}bit({tag})'
                 changed = True
+        elif 'audio_timer_delayed ' in s:
+            m = re.search(r'interval\s+(\d+)', s)
+            audio_telemetry['audio_timer_delayed_count'] += 1
+            if m:
+                audio_telemetry['audio_timer_delayed_max_ms'] = max(audio_telemetry['audio_timer_delayed_max_ms'], int(m.group(1)))
+            changed = True
         elif 'dsound_place_out ' in s:
             audio_telemetry['dsound_placements'] += 1
             mg = re.search(r'gaps=(\d+)', s)
@@ -678,6 +739,16 @@ def track_audio_line(s):
             changed = True
         elif 'virtio_snd_pcm_state ' in s:
             audio_telemetry['virtio_pcm_last_state'] = s.split('virtio_snd_pcm_state ', 1)[1].strip()
+            changed = True
+        elif 'audio_open_in ' in s:
+            audio_telemetry['audio_in_opened'] = True
+            audio_telemetry['audio_in_format'] = s.split('audio_open_in ', 1)[1].strip()[:120]
+            changed = True
+        elif 'audio_be_set_active_in ' in s:
+            is_on = 'on=1' in s or 'on=true' in s.lower()
+            audio_telemetry['audio_in_active'] = is_on
+            if is_on:
+                audio_telemetry['audio_in_activations'] += 1
             changed = True
         elif 'dsound:' in s and ('unavailable' in s or 'error' in s.lower() or 'recovered' in s):
             if 'unavailable' in s or 'error' in s.lower():
@@ -815,13 +886,72 @@ def send(op, req_id=None, arguments=None):
         except OSError:
             pass
 
+# Start SVNet Transparent Proxy Gateway BEFORE QEMU when network + global_proxy are enabled
+watcher_pid = os.getpid()
+tproxy_ready_snapshot = None
+if network_enabled and global_proxy_enabled:
+    tproxy_exe = root / 'svnet_tproxy.exe'
+    if not tproxy_exe.is_file():
+        raise RuntimeError(
+            f'Missing global transparent proxy binary: {tproxy_exe}. '
+            f'Build via core/services/netproxy/Build-NetProxy.ps1 or disable global_proxy.'
+        )
+    tproxy_stop_file = run / 'svnet_tproxy.stop'
+    try:
+        tproxy_status_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    tp_cmd = [
+        str(tproxy_exe),
+        '--listen', f'127.0.0.1:{tproxy_net_port}',
+        '--status-file', str(tproxy_status_file),
+        '--stop-file', str(tproxy_stop_file),
+        '--parent-pid', str(watcher_pid),
+    ]
+    if global_proxy_addr:
+        tp_cmd.extend(['--proxies', global_proxy_addr])
+    tproxy_log_fh = (run / 'netproxy.log').open('wb')
+    tproxy_proc = sp.Popen(
+        tp_cmd,
+        stdin=sp.DEVNULL,
+        stdout=tproxy_log_fh,
+        stderr=sp.STDOUT,
+        creationflags=sp.CREATE_NO_WINDOW,
+    )
+    tp_deadline = time.monotonic() + 5.0
+    tp_expected_listen = f'127.0.0.1:{tproxy_net_port}'
+    while time.monotonic() < tp_deadline:
+        if tproxy_proc.poll() is not None:
+            tproxy_log_fh.close()
+            tproxy_log_fh = None
+            raise RuntimeError(f'svnet_tproxy exited prematurely (rc={tproxy_proc.returncode}); see {run / "netproxy.log"}')
+        if tproxy_status_file.is_file():
+            try:
+                st_obj = json.loads(tproxy_status_file.read_text(encoding='utf-8'))
+                if st_obj.get('pid') == tproxy_proc.pid and st_obj.get('listen_addr') == tp_expected_listen:
+                    tproxy_ready_snapshot = st_obj
+                    break
+            except Exception:
+                pass
+        time.sleep(0.08)
+    if tproxy_ready_snapshot is None:
+        stop_helper(tproxy_proc, tproxy_stop_file)
+        if tproxy_log_fh is not None:
+            tproxy_log_fh.close()
+            tproxy_log_fh = None
+        raise RuntimeError(f'svnet_tproxy failed readiness check on {tp_expected_listen}; see {run / "netproxy.log"}')
+    print(
+        f'SV083 svnet_tproxy PID {tproxy_proc.pid} READY on {tp_expected_listen} '
+        f'state={tproxy_ready_snapshot.get("state")} active_proxy={tproxy_ready_snapshot.get("active_proxy") or "none"} '
+        f'(fail_closed=true)'
+    )
+
 # Start SVTransfer host service BEFORE QEMU so host-drop endpoint is ready immediately
 transfer_proc = None
 transfer_stop_file = None
 transfer_ui_proc = None
 transfer_ui_stop_file = None
 drop_health_verified = False
-watcher_pid = os.getpid()
 if drag_drop_enabled:
     t_script = core_root / 'services' / 'transfer' / 'svtransfer_host.py'
     transfer_stop_file = run / 'svtransfer.stop'
@@ -845,6 +975,7 @@ if drag_drop_enabled:
     last_h_err = 'timeout'
     while time.monotonic() < h_deadline:
         if transfer_proc.poll() is not None:
+            stop_helper(tproxy_proc, tproxy_stop_file)
             raise RuntimeError(
                 f'SVTransfer failed to bind 127.0.0.1:{drop_port} (rc={transfer_proc.returncode}). '
                 f'Check if another process occupies port {drop_port}; see {run / "transfer.log"}'
@@ -861,6 +992,7 @@ if drag_drop_enabled:
         time.sleep(0.1)
     if not drop_health_verified:
         stop_helper(transfer_proc, transfer_stop_file)
+        stop_helper(tproxy_proc, tproxy_stop_file)
         raise RuntimeError(f'SVTransfer readiness verification failed on 127.0.0.1:{drop_port}: {last_h_err}')
     print(f'SV081 SVTransfer engine PID {transfer_proc.pid} VERIFIED exclusive on http://127.0.0.1:{drop_port} session={run.name} target={drop_target}')
     if drop_ui_enabled:
@@ -887,10 +1019,10 @@ if mode == 'Guest':
         owner_pid=os.getpid(),
         session_id=run.name,
         run_dir=run,
-        core_version='v0.8.2',
+        core_version='v0.8.4.1',
     )
 
-power_guard = _power_mod.HostPowerGuard(f'SVMetal Core v0.8.2 {mode} active (screen-off and lock allowed)')
+power_guard = _power_mod.HostPowerGuard(f'SVMetal Core v0.8.4.1 {mode} active (screen-off and lock allowed)')
 power_status = power_guard.acquire()
 power_release_status = None
 print(
@@ -913,14 +1045,21 @@ guard_tracker = _mguard_mod.MonotonicGuardTracker(
 start = time.monotonic()
 epoch = int(time.time())
 (run / 'epoch.txt').write_text(str(epoch), encoding='utf8')
-p = sp.Popen(cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=-1)
-print('QEMU PID', p.pid)
+qemu_cflags = ABOVE_NORMAL_PRIORITY_CLASS if qemu_priority == 'above_normal' else 0
+p = sp.Popen(cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=-1, creationflags=qemu_cflags)
+print(
+    f'QEMU PID {p.pid} priority={qemu_priority} '
+    f'audio_profile={audio_profile} audio_format={audio_params["qemu_out_format"]} '
+    f'audio_rate={audio_rate}Hz (req={audio_rate_info["requested"]}, host_endpoint={audio_rate_info["endpoint_name"]}@{audio_rate_info["endpoint_mix_rate"]}Hz)'
+)
+with (run / 'timeline.txt').open('a', encoding='utf8') as tl:
+    print(datetime.now().isoformat(), 'SV0841 audio_config', json.dumps({'priority': qemu_priority, 'rate_info': audio_rate_info, 'params': audio_params}), file=tl)
 active_session_path = root / 'active-session.json'
 _sguard_mod.write_active_session(
     active_session_path,
     session_id=run.name,
     mode=mode,
-    core_id='v0.8.2',
+    core_id='v0.8.4.1',
     qemu_pid=p.pid,
     watcher_pid=watcher_pid,
     qmp_port=qmp_port,
@@ -1081,6 +1220,28 @@ finally:
                 p.kill()
                 p.wait()
     power_release_status = power_guard.release()
+    tproxy_final_snapshot = None
+    if tproxy_proc is not None:
+        if tproxy_status_file.is_file():
+            try:
+                tproxy_final_snapshot = json.loads(tproxy_status_file.read_text(encoding='utf-8'))
+            except Exception:
+                pass
+        stop_helper(tproxy_proc, tproxy_stop_file)
+        if tproxy_log_fh is not None:
+            try:
+                tproxy_log_fh.close()
+            except Exception:
+                pass
+        if tproxy_status_file.is_file():
+            try:
+                shutil.copyfile(tproxy_status_file, run / 'proxy-gw-status.json')
+            except OSError:
+                pass
+            try:
+                tproxy_status_file.unlink(missing_ok=True)
+            except OSError:
+                pass
     if deferred_stop_text and not (root / 'STOP.txt').exists():
         try:
             (root / 'STOP.txt').write_text(deferred_stop_text, encoding='utf8')
@@ -1122,6 +1283,9 @@ finally:
         'guest_present_input_sizes_observed': sorted(guest_present_sizes),
         'host_swapchain_sizes_sequence': wsi_sizes_seen,
         'network_enabled': network_enabled,
+        'global_proxy_enabled': global_proxy_enabled if network_enabled else False,
+        'global_proxy_addr': global_proxy_addr if (network_enabled and global_proxy_enabled) else None,
+        'global_proxy_final_status': tproxy_final_snapshot,
         'nic_model': nic_model if network_enabled else None,
         'mac': mac_addr if network_enabled else None,
         'tools_iso_enabled': tools_iso_enabled,
@@ -1130,13 +1294,20 @@ finally:
         'audio_backend': audio_backend if audio_enabled else None,
         'audio_device': audio_device if audio_enabled else None,
         'audio_profile': audio_profile if audio_enabled else None,
+        'audio_format': audio_params['qemu_out_format'] if audio_enabled else None,
         'audio_sample_rate': audio_rate if audio_enabled else None,
+        'audio_sample_rate_requested': audio_rate_info['requested'] if audio_enabled else None,
+        'audio_host_endpoint': audio_rate_info['endpoint_name'] if audio_enabled else None,
+        'audio_host_mix_rate': audio_rate_info['endpoint_mix_rate'] if audio_enabled else None,
         'audio_buffer_samples': audio_buf if audio_enabled else None,
         'audio_input_enabled': audio_input_enabled if audio_enabled else False,
         'audio_diag_trace_enabled': audio_diag_trace_enabled if audio_enabled else False,
         'audio_dsound_out_buffer_ms': audio_params['qemu_dsound_out_buffer_ms'] if audio_enabled else None,
+        'audio_dsound_reserve_ms': audio_params['qemu_dsound_reserve_ms'] if audio_enabled else None,
+        'audio_dsound_in_buffer_ms': audio_params['qemu_dsound_in_buffer_ms'] if (audio_enabled and audio_input_enabled) else None,
         'audio_theoretical_one_block_ms': audio_params['theoretical_one_block_ms'] if audio_enabled else None,
         'audio_telemetry': audio_telemetry if audio_enabled else None,
+        'qemu_priority': qemu_priority,
         'midi_enabled': midi_enabled,
         'midi_port': midi_port if midi_enabled else None,
         'file_share_enabled': file_share_enabled,
@@ -1148,7 +1319,7 @@ finally:
         'drop_ui_enabled': drop_ui_enabled if drag_drop_enabled else False,
         'usb_passthrough_enabled': usb_passthrough_enabled,
         'usb_whitelist': usb_whitelist if usb_passthrough_enabled else [],
-        'core_version': 'v0.8.2',
+        'core_version': 'v0.8.4.1',
         'power_guard_acquired': power_status,
         'power_guard_released': power_release_status,
         'monitor_heartbeat_timeout_sec': HEARTBEAT_TIMEOUT_SEC,

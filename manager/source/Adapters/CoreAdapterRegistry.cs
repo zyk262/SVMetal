@@ -57,17 +57,22 @@ namespace SVMetalManager.Adapters
             prof.HostSwapchainMaxHeight = JsonHelper.GetInt(d, "host_swapchain_max_height", 2560);
             prof.Clipboard = JsonHelper.GetBool(d, "clipboard", false);
             prof.Network = JsonHelper.GetBool(d, "network", false);
+            prof.GlobalProxy = JsonHelper.GetBool(d, "global_proxy", false);
+            prof.GlobalProxyAddr = JsonHelper.GetStr(d, "global_proxy_addr", "");
             prof.NicModel = JsonHelper.GetStr(d, "nic_model", "virtio-net-pci");
             prof.Mac = JsonHelper.GetStr(d, "mac", "52:54:00:aa:bb:cc");
             prof.ToolsIso = JsonHelper.GetBool(d, "tools_iso", false);
             prof.Audio = JsonHelper.GetBool(d, "audio", false);
             prof.AudioBackend = JsonHelper.GetStr(d, "audio_backend", "dsound");
             prof.AudioDevice = JsonHelper.GetStr(d, "audio_device", "virtio-sound");
-            prof.AudioProfile = JsonHelper.GetStr(d, "audio_profile", "balanced");
+            prof.AudioProfile = JsonHelper.GetStr(d, "audio_profile", "studio");
+            prof.AudioFormat = JsonHelper.GetStr(d, "audio_format", "auto");
             prof.AudioSampleRate = JsonHelper.GetInt(d, "audio_sample_rate", 48000);
-            prof.AudioBufferSamples = JsonHelper.GetInt(d, "audio_buffer_samples", 256);
+            prof.AudioAutoSampleRate = JsonHelper.GetBool(d, "audio_auto_sample_rate", false);
+            prof.AudioBufferSamples = JsonHelper.GetInt(d, "audio_buffer_samples", 512);
             prof.AudioInput = JsonHelper.GetBool(d, "audio_input", false);
             prof.AudioDiagTrace = JsonHelper.GetBool(d, "audio_diag_trace", true);
+            prof.QemuPriority = JsonHelper.GetStr(d, "qemu_priority", "above_normal");
             prof.Midi = JsonHelper.GetBool(d, "midi", false);
             prof.MidiPort = JsonHelper.GetInt(d, "midi_port", 5004);
             prof.FileShare = JsonHelper.GetBool(d, "file_share", false);
@@ -123,6 +128,10 @@ namespace SVMetalManager.Adapters
             if (caps.Network)
             {
                 args.Add("-Network"); args.Add(p.Network ? "on" : "off");
+                if (caps.GlobalProxy && spText.Contains("$GlobalProxy"))
+                {
+                    args.Add("-GlobalProxy"); args.Add(p.GlobalProxy ? "on" : "off");
+                }
                 args.Add("-NicModel"); args.Add(p.NicModel);
             }
             if (caps.ToolsIso) { args.Add("-ToolsIso"); args.Add(p.ToolsIso ? "on" : "off"); }
@@ -132,6 +141,18 @@ namespace SVMetalManager.Adapters
                 args.Add("-AudioBackend"); args.Add(p.AudioBackend);
                 args.Add("-AudioDevice"); args.Add(p.AudioDevice);
                 args.Add("-AudioProfile"); args.Add(p.AudioProfile);
+                if (spText.Contains("$AudioFormat"))
+                {
+                    args.Add("-AudioFormat"); args.Add(string.IsNullOrEmpty(p.AudioFormat) ? "auto" : p.AudioFormat);
+                }
+                if (spText.Contains("$AudioAutoRate"))
+                {
+                    args.Add("-AudioAutoRate"); args.Add(p.AudioAutoSampleRate ? "on" : "off");
+                }
+                if (spText.Contains("$QemuPriority"))
+                {
+                    args.Add("-QemuPriority"); args.Add(string.IsNullOrEmpty(p.QemuPriority) ? "above_normal" : p.QemuPriority);
+                }
                 args.Add("-AudioRate"); args.Add(p.AudioSampleRate.ToString());
                 args.Add("-AudioBuffer"); args.Add(p.AudioBufferSamples.ToString());
                 if (spText.Contains("$AudioInput"))
@@ -183,7 +204,33 @@ namespace SVMetalManager.Adapters
             }
 
             RunPowerShellHidden(string.Join(" ", args), Runtime.TiOutputPath);
-            _logger.Info("Adapter", $"已通过 Switch-Profile.ps1 保存 {Runtime.Manifest.Id} 配置（mode={p.GuestMode}@{p.RefreshHz}Hz/{p.WindowMode}, net={p.Network}, audio={p.Audio}, drag_drop={p.DragDrop}, guest_agent={p.GuestAgent}）");
+            _logger.Info("Adapter", $"已通过 Switch-Profile.ps1 保存 {Runtime.Manifest.Id} 配置（mode={p.GuestMode}@{p.RefreshHz}Hz/{p.WindowMode}, net={p.Network}, global_proxy={p.GlobalProxy}, audio={p.Audio}/{p.AudioProfile}, drag_drop={p.DragDrop}, guest_agent={p.GuestAgent}）");
+        }
+
+        public void SetGlobalProxy(bool enabled)
+        {
+            if (Runtime.Manifest.IsReadOnlyBaseline || !Runtime.Manifest.AllowEditConfig)
+                throw new InvalidOperationException($"版本 {Runtime.Manifest.Id} 为只读冻结基线，严禁修改配置。");
+            if (!Runtime.Manifest.Capabilities.GlobalProxy)
+                throw new InvalidOperationException($"当前 Core 版本 {Runtime.Manifest.Id} 不支持全局透明代理，请切换至 Core v0.8.3+。");
+            string sp = Path.Combine(Runtime.TiOutputPath, "Switch-Profile.ps1");
+            if (!File.Exists(sp))
+                throw new FileNotFoundException("未找到 Switch-Profile.ps1", sp);
+            RunPowerShellHidden($"-NoProfile -ExecutionPolicy Bypass -File \"{sp}\" -GlobalProxy {(enabled ? "on" : "off")}", Runtime.TiOutputPath);
+            _logger.Info("Adapter", $"已切换 {Runtime.Manifest.Id} 全局透明代理开关 -> {(enabled ? "开启" : "关闭")}");
+        }
+
+        public void SetAudioInput(bool enabled)
+        {
+            if (Runtime.Manifest.IsReadOnlyBaseline || !Runtime.Manifest.AllowEditConfig)
+                throw new InvalidOperationException($"版本 {Runtime.Manifest.Id} 为只读冻结基线，严禁修改配置。");
+            if (!Runtime.Manifest.Capabilities.AudioSwitch)
+                throw new InvalidOperationException($"当前 Core 版本 {Runtime.Manifest.Id} 不支持音频输入开关。");
+            string sp = Path.Combine(Runtime.TiOutputPath, "Switch-Profile.ps1");
+            if (!File.Exists(sp))
+                throw new FileNotFoundException("未找到 Switch-Profile.ps1", sp);
+            RunPowerShellHidden($"-NoProfile -ExecutionPolicy Bypass -File \"{sp}\" -AudioInput {(enabled ? "on" : "off")}", Runtime.TiOutputPath);
+            _logger.Info("Adapter", $"已切换 {Runtime.Manifest.Id} 麦克风输入开关 -> {(enabled ? "开启" : "关闭")}");
         }
 
         public void ResetToSafe720p()
@@ -324,6 +371,7 @@ namespace SVMetalManager.Adapters
                             GuestAgent = JsonHelper.GetBool(capsDict, "guestAgent"),
                             Clipboard = JsonHelper.GetBool(capsDict, "clipboard"),
                             Network = JsonHelper.GetBool(capsDict, "network"),
+                            GlobalProxy = JsonHelper.GetBool(capsDict, "globalProxy"),
                             ToolsIso = JsonHelper.GetBool(capsDict, "toolsIso"),
                             AudioSwitch = JsonHelper.GetBool(capsDict, "audioSwitch"),
                             Midi = JsonHelper.GetBool(capsDict, "midi"),

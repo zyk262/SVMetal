@@ -22,7 +22,7 @@ $coreDir  = Join-Path $repoRoot 'core'
 $mgrDir   = Join-Path $repoRoot 'manager'
 
 Write-Output '=================================================================='
-Write-Output '  SVMetal Setup & Preflight Assistant (Core v0.8.2-alpha.2 + Manager v0.2.4)'
+Write-Output '  SVMetal Setup & Preflight Assistant (Core v0.8.4.1-alpha.1 + Manager v0.2.6)'
 Write-Output '=================================================================='
 Write-Output "Repository Root: $repoRoot"
 
@@ -84,6 +84,7 @@ $pyExe = if ($env:SVMETAL_PYTHON -and (Test-Path -LiteralPath $env:SVMETAL_PYTHO
   if ($c) { $c.Source } else { '' }
 }
 $hasCargo = [bool](Get-Command cargo.exe -ErrorAction SilentlyContinue)
+$hasGo    = [bool](Get-Command go.exe -ErrorAction SilentlyContinue)
 $cscCandidates = @(
   "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe",
   "${env:ProgramFiles}\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\Roslyn\csc.exe",
@@ -98,13 +99,15 @@ if (Test-Path -LiteralPath $vswhere) {
   if ($inst) { $cscCandidates = @((Join-Path $inst 'MSBuild\Current\Bin\Roslyn\csc.exe')) + $cscCandidates }
 }
 $csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-$mgrExe = Join-Path $mgrDir 'releases\v0.2.4\SVMetalManager.exe'
-$toolsIso = Join-Path $coreDir 'tools-iso\svmetal-tools-v082.iso'
+$mgrExe = Join-Path $mgrDir 'releases\v0.2.6\SVMetalManager.exe'
+$toolsIso = Join-Path $coreDir 'tools-iso\svmetal-tools-v0841.iso'
+$tproxyExe = Join-Path $coreDir 'work\svnet_tproxy.exe'
 
 Write-Output "  Git:                $(if ($hasGit) { 'OK' } else { 'MISSING (install Git for Windows)' })"
 Write-Output "  Python 3:           $(if ($pyExe) { "OK ($pyExe)" } else { 'MISSING (install Python 3.10+ or set SVMETAL_PYTHON)' })"
 Write-Output "  Roslyn csc.exe:     $(if ($csc) { "OK ($csc)" } else { 'MISSING (install VS 2022/2026 Build Tools or download prebuilt Manager ZIP)' })"
 Write-Output "  Rust cargo.exe:     $(if ($hasCargo) { 'OK' } else { 'Optional unless building reims_vgpu_c.dll locally (-BuildCore)' })"
+Write-Output "  Go go.exe:          $(if ($hasGo) { 'OK' } else { 'Optional unless building svnet_tproxy.exe for Global Transparent Proxy' })"
 
 # 4. User-Supplied Components & 4-Stage Readiness Assessment
 Write-Output "`n[4/5] Readiness Breakdown (Environment / Build / Firmware / Guest)"
@@ -180,17 +183,27 @@ if (-not $stageEnv) {
 Write-Output "`n[5/5] Building First-Party Components & Generating Local Configs"
 
 if ($csc) {
-  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $mgrDir 'source\Build-Manager.ps1') -Version 0.2.4
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $mgrDir 'source\Build-Manager.ps1') -Version 0.2.6
   if ($LASTEXITCODE -ne 0) { throw 'Manager build failed' }
   $pHub = Start-Process -FilePath $mgrExe -ArgumentList '--hub-self-test' -Wait -PassThru
   if ($pHub.ExitCode -ne 0) { throw "Manager --hub-self-test failed ($($pHub.ExitCode))" }
-  Write-Output '  Manager v0.2.4 build + --hub-self-test: PASS'
+  Write-Output '  Manager v0.2.6 build + --hub-self-test: PASS'
 } else {
   Write-Warning 'Skipping Manager compile (Roslyn csc.exe not installed; using prebuilt binary).'
 }
 
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $coreDir 'tools-iso\Build-ToolsIso.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Tools ISO build failed' }
+
+if ($hasGo) {
+  $npBuild = Join-Path $coreDir 'services\netproxy\Build-NetProxy.ps1'
+  if (Test-Path -LiteralPath $npBuild) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $npBuild -OutExe $tproxyExe
+    if ($LASTEXITCODE -ne 0) { throw 'svnet_tproxy.exe build failed' }
+  }
+} else {
+  Write-Output '  [INFO] Go not installed; skipping svnet_tproxy.exe build (standard QEMU NAT remains available).'
+}
 
 if ($detectedGpus.Count -gt 0) {
   if ($Force -or !(Test-Path -LiteralPath $gpuJson)) {
@@ -243,7 +256,7 @@ if ($BuildCore) {
 }
 
 if ($CreateShortcuts -and (Test-Path -LiteralPath $mgrExe)) {
-  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $mgrDir 'source\Create-Shortcuts.ps1') -Version 0.2.4
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $mgrDir 'source\Create-Shortcuts.ps1') -Version 0.2.6
   if ($LASTEXITCODE -ne 0) { throw 'Create-Shortcuts.ps1 failed' }
 }
 

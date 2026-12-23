@@ -1,13 +1,15 @@
-﻿# SVMetal Core v0.8.2 — Reproducible Upstream Source Fetch, Sequential Patch Verification & Build Orchestrator
+﻿# SVMetal Core v0.8.4.1 — Reproducible Upstream Source Fetch, Sequential Patch Verification & Build Orchestrator
 # - Pins exact upstream commits for steelbrain/reims-vgpu, steelbrain/metal2vulkan, and steelbrain/qemu-reims-vgpu.
 # - Verifies stacked patches sequentially in an isolated temporary worktree so stacked hunks (0001 -> 0002 -> 0003)
 #   are genuinely validated in order instead of independently against an unpatched base.
 # - Wires pinned local metal2vulkan into Cargo build via generated --config [patch."..."] TOML and writes build-provenance.json.
+# - Optionally builds svnet_tproxy.exe (Go transparent proxy gateway) when go.exe is available.
 param(
   [string]$BuildRoot = '',
   [int]$Jobs = 4,
   [switch]$VerifyPatchesOnly,
-  [switch]$SkipQemuSync
+  [switch]$SkipQemuSync,
+  [switch]$SkipNetProxy
 )
 $ErrorActionPreference = 'Stop'
 
@@ -132,7 +134,13 @@ if ($VerifyPatchesOnly) {
   # Verify latest-upstream PR-01/PR-02 patches on metal2vulkan@latest_audited_commit as well
   $m2vLatestHead = Sync-Repo $manifest.upstream.metal2vulkan.repository $manifest.upstream.metal2vulkan.latest_audited_commit $m2vDir
   [void](Apply-PatchStack $m2vDir $manifest.upstream.metal2vulkan.patches_for_latest_upstream -IsolatedVerifyOnly)
-  Write-Output "VERIFY_PATCHES_ONLY PASS: sequential patch stacks verified cleanly (reims=$reimsHead, m2v_latest=$m2vLatestHead)."
+  $qemuSummary = 'skipped'
+  if (-not $SkipQemuSync -and $manifest.upstream.qemu_reims_vgpu.patches -and @($manifest.upstream.qemu_reims_vgpu.patches).Count -gt 0) {
+    $qemuHead = Sync-Repo $manifest.upstream.qemu_reims_vgpu.repository $manifest.upstream.qemu_reims_vgpu.pinned_commit $qemuDir
+    [void](Apply-PatchStack $qemuDir $manifest.upstream.qemu_reims_vgpu.patches -IsolatedVerifyOnly)
+    $qemuSummary = $qemuHead
+  }
+  Write-Output "VERIFY_PATCHES_ONLY PASS: sequential patch stacks verified cleanly (reims=$reimsHead, m2v_latest=$m2vLatestHead, qemu=$qemuSummary)."
   exit 0
 }
 
@@ -242,7 +250,16 @@ $provPath = Join-Path $workDir 'build-provenance.json'
 [System.IO.File]::WriteAllText($provPath, (($prov | ConvertTo-Json -Depth 6) + "`r`n"), [System.Text.UTF8Encoding]::new($false))
 Write-Output "Recorded build provenance -> $provPath"
 
+if (-not $SkipNetProxy -and (Get-Command go.exe -ErrorAction SilentlyContinue)) {
+  $npScript = Join-Path $coreRoot 'services\netproxy\Build-NetProxy.ps1'
+  if (Test-Path -LiteralPath $npScript) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $npScript
+    if ($LASTEXITCODE -ne 0) { throw "Build-NetProxy.ps1 failed ($LASTEXITCODE)" }
+  }
+}
+
 if (-not $SkipQemuSync) {
-  [void](Sync-Repo $manifest.upstream.qemu_reims_vgpu.repository $manifest.upstream.qemu_reims_vgpu.pinned_commit $qemuDir)
-  Write-Output "QEMU source pinned at $qemuDir (zero C patches required). Build via upstream steelbrain/reims-vgpu MSYS2 instructions and place qemu-system-x86_64.exe under core\work\qemu\bin\."
+  $qemuHead = Sync-Repo $manifest.upstream.qemu_reims_vgpu.repository $manifest.upstream.qemu_reims_vgpu.pinned_commit $qemuDir
+  $qemuPatchRecords = Apply-PatchStack $qemuDir $manifest.upstream.qemu_reims_vgpu.patches
+  Write-Output "QEMU source pinned & patched at $qemuDir ($qemuHead, $($qemuPatchRecords.Count) patches). Build via MSYS2 MINGW64: bash core/scripts/Build-QemuAudio.sh --reims-lib-dir <reims-release-dir>"
 }

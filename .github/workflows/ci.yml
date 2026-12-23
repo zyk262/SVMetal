@@ -53,7 +53,7 @@ jobs:
         run: |
           python -X utf8 -c "import pathlib, py_compile; files=sorted(pathlib.Path('.').rglob('*.py')); [py_compile.compile(str(f), doraise=True) for f in files]; print(f'py_compile PASS ({len(files)} files)')"
 
-      - name: macOS Guest Agent Perl & Bash syntax + self-test
+      - name: macOS Guest Agent Perl & Bash syntax + self-test (v0.2.3)
         shell: bash
         run: |
           set -euo pipefail
@@ -61,14 +61,14 @@ jobs:
             echo "Checking Perl syntax: $f"
             perl -c "$f"
           done
-          for f in $(find manager/guest-agent core/tools-iso/payload -name '*.sh' | sort); do
+          for f in $(find manager/guest-agent core/tools-iso/payload core/scripts -name '*.sh' | sort); do
             echo "Checking Bash syntax: $f"
             bash -n "$f"
           done
           perl manager/guest-agent/svguest-agent.pl --self-test
 
   core-tests-and-iso:
-    name: Core Regression Tests, Tools ISO & Setup Behavior
+    name: Core Regression Tests, NetProxy Go Build, Tools ISO & Setup
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -85,16 +85,36 @@ jobs:
         shell: powershell
         run: python -X utf8 core/tests/test_v082_stability_guard.py
 
+      - name: Run Core v0.8.3 display-regex & v0.8.4.1 audio/power-guard suites
+        shell: powershell
+        run: |
+          python -X utf8 core/tests/test_v083_watch_display_regex.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 core/tests/test_v0841_audio_and_guard.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run SVTransfer host drag-and-drop protocol E2E suite (CI headless mode)
         shell: powershell
         run: python -X utf8 core/tests/test_svtransfer_e2e.py --ci --headless
+
+      - name: Build & test svnet_tproxy.exe (Go gVisor transparent proxy gateway)
+        shell: powershell
+        run: |
+          go version
+          powershell -NoProfile -ExecutionPolicy Bypass -File core\services\netproxy\Build-NetProxy.ps1 -RunTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "core\work\svnet_tproxy.exe"
+          $exp = (Get-Content "$exe.sha256").Split(' ')[0].ToLower()
+          $act = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLower()
+          if ($act -ne $exp) { throw "svnet_tproxy SHA-256 mismatch: $act != $exp" }
+          Write-Output "svnet_tproxy.exe verified: $act"
 
       - name: Build & verify read-only macOS Companion Tools ISO (ECMA-119 + Joliet + SHA-256 + LF)
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File core\tools-iso\Build-ToolsIso.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -X utf8 core/tools-iso/verify_iso.py core/tools-iso/svmetal-tools-v082.iso
+          python -X utf8 core/tools-iso/verify_iso.py core/tools-iso/svmetal-tools-v0841.iso
 
       - name: Verify Setup-SVMetal.ps1 -CheckOnly fails cleanly (exit 2) without GPU & passes with -AllowNoGpu
         shell: powershell
@@ -118,10 +138,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Unicode/space path Setup -CheckOnly -AllowNoGpu failed ($LASTEXITCODE)" }
           & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $uniRoot "core\tools-iso\Build-ToolsIso.ps1")
           if ($LASTEXITCODE -ne 0) { throw "Unicode/space path Build-ToolsIso failed ($LASTEXITCODE)" }
-          python -X utf8 (Join-Path $uniRoot "core\tools-iso\verify_iso.py") (Join-Path $uniRoot "core\tools-iso\svmetal-tools-v082.iso")
+          python -X utf8 (Join-Path $uniRoot "core\tools-iso\verify_iso.py") (Join-Path $uniRoot "core\tools-iso\svmetal-tools-v0841.iso")
 
   manager-build-and-self-test:
-    name: Manager Windows Build, Hub Self-Test & Release Checksums
+    name: Manager Windows Build (v0.2.6), Hub Self-Test & Release Checksums
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -129,13 +149,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build SVMetal Manager v0.2.4 (Roslyn .NET Framework 4.8 x64)
+      - name: Build SVMetal Manager v0.2.6 (Roslyn .NET Framework 4.8 x64)
         shell: powershell
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File manager\source\Build-Manager.ps1 -Version 0.2.4
+          powershell -NoProfile -ExecutionPolicy Bypass -File manager\source\Build-Manager.ps1 -Version 0.2.6
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = "manager\releases\v0.2.4\SVMetalManager.exe"
-          $exp = (Get-Content "manager\releases\v0.2.4\SVMetalManager.exe.sha256").Split(' ')[0].ToLower()
+          $exe = "manager\releases\v0.2.6\SVMetalManager.exe"
+          $exp = (Get-Content "manager\releases\v0.2.6\SVMetalManager.exe.sha256").Split(' ')[0].ToLower()
           $act = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLower()
           if ($act -ne $exp) { throw "SHA-256 sidecar mismatch: $act != $exp" }
           Write-Output "Manager SHA-256 verified: $act"
@@ -143,19 +163,22 @@ jobs:
       - name: Run Manager --hub-self-test (Auth, Whitelist, Full OTA Bundle, OSK Redaction, PID Guard)
         shell: powershell
         run: |
-          $p = Start-Process -FilePath ".\manager\releases\v0.2.4\SVMetalManager.exe" -ArgumentList "--hub-self-test" -Wait -PassThru
+          $p = Start-Process -FilePath ".\manager\releases\v0.2.6\SVMetalManager.exe" -ArgumentList "--hub-self-test" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Manager --hub-self-test failed ($($p.ExitCode))" }
-          Get-Content -Raw ".\manager\tests\hub-self-test-report-v0.2.4.json"
+          Get-Content -Raw ".\manager\tests\hub-self-test-report-v0.2.6.json"
 
       - name: Verify candidate release asset packaging & SHA256SUMS.txt
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File core\tools-iso\Build-ToolsIso.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File core\services\netproxy\Build-NetProxy.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $out = Join-Path $env:RUNNER_TEMP "release-verify"
           New-Item -ItemType Directory -Path $out -Force | Out-Null
-          Compress-Archive -Path manager\releases\v0.2.4\SVMetalManager.exe, manager\releases\v0.2.4\SVMetalManager.exe.sha256, manager\adapters, manager\assets, manager\configs\manager.example.json, manager\guest-agent, manager\LICENSE, NOTICE, LEGAL-MACOS.md -DestinationPath "$out\SVMetalManager-v0.2.4-win-x64.zip" -Force
-          Compress-Archive -Path core\scripts, core\patches, core\config, core\services, core\tests, core\UPSTREAM-VERSIONS.json, scripts\Setup-SVMetal.ps1, scripts\Audit-PublicRelease.py, LICENSE, NOTICE, THIRD_PARTY_LICENSES.md, LEGAL-MACOS.md -DestinationPath "$out\SVMetal-Core-v0.8.2-alpha.2-scripts-and-patches.zip" -Force
-          Copy-Item core\tools-iso\svmetal-tools-v082.iso "$out\svmetal-tools-v082.iso"
+          Compress-Archive -Path manager\releases\v0.2.6\SVMetalManager.exe, manager\releases\v0.2.6\SVMetalManager.exe.sha256, manager\adapters, manager\assets, manager\configs\manager.example.json, manager\guest-agent, manager\LICENSE, NOTICE, LEGAL-MACOS.md -DestinationPath "$out\SVMetalManager-v0.2.6-win-x64.zip" -Force
+          Compress-Archive -Path core\scripts, core\patches, core\config, core\services, core\tests, core\UPSTREAM-VERSIONS.json, core\work\svnet_tproxy.exe, core\work\svnet_tproxy.exe.sha256, scripts\Setup-SVMetal.ps1, scripts\Audit-PublicRelease.py, LICENSE, NOTICE, THIRD_PARTY_LICENSES.md, LEGAL-MACOS.md -DestinationPath "$out\SVMetal-Core-v0.8.4.1-alpha.1-scripts-and-patches.zip" -Force
+          Copy-Item core\tools-iso\svmetal-tools-v0841.iso "$out\svmetal-tools-v0841.iso"
           $lines = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower())  $($_.Name)"
           }
@@ -163,7 +186,7 @@ jobs:
           Get-Content "$out\SHA256SUMS.txt"
 
   upstream-patch-stack-and-core-build:
-    name: Upstream Patch Stack & Reims Core Build Verification
+    name: Upstream Patch Stacks (Reims, M2V & QEMU) & Reims Core Build
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -171,7 +194,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify stacked upstream patches sequentially (reims-vgpu & metal2vulkan)
+      - name: Verify stacked upstream patches sequentially (reims-vgpu, metal2vulkan & qemu-reims-vgpu)
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File core\scripts\Build-SVMetalCore.ps1 -VerifyPatchesOnly
@@ -189,11 +212,11 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-reims-v082-${{ hashFiles('core/UPSTREAM-VERSIONS.json', 'core/patches/**') }}
+          key: ${{ runner.os }}-cargo-reims-v0841-${{ hashFiles('core/UPSTREAM-VERSIONS.json', 'core/patches/**') }}
 
       - name: Full reproducible Core build (reims_vgpu_c.dll wired to pinned local metal2vulkan)
         shell: powershell
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File core\scripts\Build-SVMetalCore.ps1 -SkipQemuSync -Jobs 4
+          powershell -NoProfile -ExecutionPolicy Bypass -File core\scripts\Build-SVMetalCore.ps1 -SkipQemuSync -SkipNetProxy -Jobs 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content -Raw core\work\build-provenance.json

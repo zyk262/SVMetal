@@ -14,7 +14,7 @@ use File::Copy qw(copy move);
 use File::Path qw(make_path);
 use Time::HiRes qw(time sleep);
 
-our $AGENT_VERSION = '0.2.2';
+our $AGENT_VERSION = '0.2.3';
 
 my %ALLOWED_ACTIONS    = map { $_ => 1 } qw(start stop restart repair status);
 my %ALLOWED_COMPONENTS = map { $_ => 1 } qw(svclip svdrop svproxy svshare svmidi svtelemetry);
@@ -341,6 +341,7 @@ my %SLOW_CACHE = (
     display_hz    => 'N/A',
     audio_device  => 'N/A',
     audio_sr      => 'N/A',
+    ncpu          => 8,
 );
 my %PREV_NET = (ts => 0, rx => 0, tx => 0);
 
@@ -348,6 +349,11 @@ sub refresh_slow_telemetry {
     my $now = time();
     return if ($now - $SLOW_CACHE{ts}) < 15.0;
     $SLOW_CACHE{ts} = $now;
+
+    my ($rc_ncpu, $nc) = run_cmd_capture('/usr/sbin/sysctl', '-n', 'hw.ncpu');
+    if ($rc_ncpu == 0 && $nc =~ /(\d+)/ && int($1) > 0) {
+        $SLOW_CACHE{ncpu} = int($1);
+    }
 
     my ($rc1, $sw) = run_cmd_capture('/usr/bin/sw_vers', '-productVersion');
     my ($rc2, $bd) = run_cmd_capture('/usr/bin/sw_vers', '-buildVersion');
@@ -402,10 +408,22 @@ sub collect_guest_telemetry {
         uptime_sec    => undef,
     );
 
-    # CPU % via top -l 1 (lightweight)
-    my ($rc_cpu, $top) = run_cmd_capture('/usr/bin/top', '-l', '1', '-n', '0', '-s', '0');
-    if ($rc_cpu == 0 && $top =~ /CPU usage:\s*([\d.]+)%\s*user,\s*([\d.]+)%\s*sys/i) {
-        $t{cpu_pct} = sprintf('%.1f', $1 + $2) + 0;
+    # CPU % via /bin/ps -A -o %cpu (NEVER call /usr/bin/top! macOS top invokes
+    # mach_vm_region_recurse_64 across all processes even with -n 0 to populate MemRegions,
+    # which can trigger XNU _vm_map_region_walk -> _phys_attribute_test NULL dereference
+    # kernel panics on ReimsGraphics host-mapped GPU pool pages!)
+    my ($rc_cpu, $ps_out) = run_cmd_capture('/bin/ps', '-A', '-o', '%cpu');
+    if ($rc_cpu == 0) {
+        my $sum = 0.0;
+        for my $line (split /\r?\n/, $ps_out) {
+            if ($line =~ /^\s*([\d.]+)\s*$/) {
+                $sum += $1 + 0.0;
+            }
+        }
+        my $ncpu = ($SLOW_CACHE{ncpu} && $SLOW_CACHE{ncpu} > 0) ? $SLOW_CACHE{ncpu} : 1;
+        my $pct = $sum / $ncpu;
+        $pct = 100.0 if $pct > 100.0;
+        $t{cpu_pct} = sprintf('%.1f', $pct) + 0;
     }
 
     # Memory via sysctl + vm_stat
@@ -615,7 +633,7 @@ sub dispatch_whitelisted_command {
         }
         if ($comp eq 'svproxy') {
             my $want = ($act eq 'stop') ? 0 : 1;
-            my ($ok, $msg) = apply_proxy_config($want, $cmd->{proxy_host} || '10.0.2.2', int($cmd->{proxy_port} || 0));
+            my ($ok, $msg) = apply_proxy_config($want, $cmd->{proxy_host} || '10.0.2.2', int($cmd->{proxy_port} || 10808));
             return { ok => $ok ? JSON::PP::true : JSON::PP::false, component => $comp, action => $act, message => $msg };
         }
         if ($comp eq 'svshare') {
@@ -640,7 +658,7 @@ sub dispatch_whitelisted_command {
             $res{svdrop} = $m;
         }
         if (exists $cfg->{proxy_enabled}) {
-            my ($ok, $m) = apply_proxy_config($cfg->{proxy_enabled} ? 1 : 0, $cfg->{proxy_host} || '10.0.2.2', int($cfg->{proxy_port} || 0));
+            my ($ok, $m) = apply_proxy_config($cfg->{proxy_enabled} ? 1 : 0, $cfg->{proxy_host} || '10.0.2.2', int($cfg->{proxy_port} || 10808));
             $res{svproxy} = $m;
         }
         write_file_raw($STATE_P, encode_json({ synced_at => time(), results => \%res }), 0600);
@@ -663,7 +681,7 @@ sub run_self_test {
     die "Ping failed" unless $pong->{ok} && $pong->{pong} && $pong->{version} eq $AGENT_VERSION;
 
     # 3. Verify proxy validation rejects unsafe host/port
-    my ($pok, $pmsg) = apply_proxy_config(1, '10.0.2.2;whoami', 8080);
+    my ($pok, $pmsg) = apply_proxy_config(1, '10.0.2.2;whoami', 10808);
     die "Proxy host validation failed" if $pok || $pmsg ne 'invalid_proxy_host';
     my ($pok2, $pmsg2) = apply_proxy_config(1, '10.0.2.2', 99999);
     die "Proxy port validation failed" if $pok2 || $pmsg2 ne 'invalid_proxy_port';

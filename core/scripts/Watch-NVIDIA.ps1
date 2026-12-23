@@ -50,6 +50,18 @@ function Write-GuardAlive([string]$Path, [int]$ProcId, [string]$LogPath, [int64]
  return $false
 }
 
+function Show-PowerWarningPopup([string]$Msg, [string]$LogPath) {
+ try {
+  $safeMsg = $Msg.Replace("'", "''")
+  $code = "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('$safeMsg', 'SVMetal GPU Power Warning', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly)"
+  $enc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($code))
+  $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  Start-Process -FilePath $ps -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-EncodedCommand',$enc) -WindowStyle Hidden | Out-Null
+ } catch {
+  "WARN $(Get-Date -Format o) Show-PowerWarningPopup failed: $($_.Exception.Message)" | Out-File $LogPath -Append -ErrorAction SilentlyContinue
+ }
+}
+
 function Write-GuardCsv([string]$CsvPath, $Sample, [string]$LogPath) {
  for ($attempt = 1; $attempt -le 5; $attempt++) {
   try {
@@ -103,9 +115,10 @@ try{
  # Initialize strictly monotonic EventRecordID cursors per channel (immune to wall-clock adjustments, O(delta) cost)
  $sysCursor = Get-LatestEventRecordId 'System'
  $appCursor = Get-LatestEventRecordId 'Application'
- "SV082 incremental event cursors: System=$sysCursor Application=$appCursor session=$watchSession start_ticks=$watchStartTicks"|Out-File $log -Append
+ "SV0841 incremental event cursors: System=$sysCursor Application=$appCursor session=$watchSession start_ticks=$watchStartTicks"|Out-File $log -Append
  $nextScanMono = 0.0
- "Monitoring from $begin (SV082 incremental cursor mode, PID=$PID, session=$watchSession, 24h cap). Ctrl+C after VM exit."
+ $nextPowerPopupMono = 0.0
+ "Monitoring from $begin (SV0841 incremental cursor mode, PID=$PID, session=$watchSession, 24h cap, power-warn=popup-only). Ctrl+C after VM exit."
 
  while($monoWatch.Elapsed.TotalSeconds -lt $maxDurationSec){
   if($Parent -and !(Get-Process -Id $Parent -ErrorAction Ignore)){break}
@@ -168,6 +181,14 @@ try{
    $sample=Read-TiSample
    [void](Write-GuardCsv "$log.csv" $sample $log)
    Test-TiLimits $sample
+   $pwrWarn = Test-TiPowerWarning $sample
+   if($pwrWarn){
+    "POWER_WARN $(Get-Date -Format o) avg=$($sample.average_power_draw)W inst=$($sample.instant_power_draw)W temp=$($sample.gpu_temp)C util=$($sample.gpu_util)%"|Out-File $log -Append -ErrorAction SilentlyContinue
+    if($monoWatch.Elapsed.TotalSeconds -ge $nextPowerPopupMono){
+     $nextPowerPopupMono = $monoWatch.Elapsed.TotalSeconds + 300.0
+     Show-PowerWarningPopup -Msg $pwrWarn -LogPath $log
+    }
+   }
   }catch{"NV STOP $_"|Set-Content (Join-Path $x 'STOP.txt');throw}
 
   [void](Write-GuardAlive (Join-Path $x 'guard.alive') $PID $log $watchStartTicks $watchSession)

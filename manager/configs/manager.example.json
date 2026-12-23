@@ -1,7 +1,7 @@
 {
-  "managerVersion": "0.2.4",
+  "managerVersion": "0.2.6",
   "svmetalRoot": "",
-  "selectedCoreId": "v0.8.2",
+  "selectedCoreId": "v0.8.4.1",
   "theme": "Dark",
   "telemetryIntervalMs": 1000,
   "minimizeToTrayOnClose": true,

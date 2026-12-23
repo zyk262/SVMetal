@@ -85,6 +85,7 @@ namespace SVMetalManager
                             bool hasV080 = controller.Adapters.Any(a => a.Runtime.Manifest.Id == "v0.8.0" && a.Runtime.IsInstalled && a.Runtime.ManifestIntact);
                             bool hasV081 = controller.Adapters.Any(a => a.Runtime.Manifest.Id == "v0.8.1" && a.Runtime.IsInstalled && a.Runtime.ManifestIntact);
                             bool hasV082 = controller.Adapters.Any(a => a.Runtime.Manifest.Id == "v0.8.2" && a.Runtime.IsInstalled && a.Runtime.ManifestIntact);
+                            bool hasV0841 = controller.Adapters.Any(a => a.Runtime.Manifest.Id == "v0.8.4.1" && a.Runtime.IsInstalled && a.Runtime.ManifestIntact);
 
                             var payload = new Dictionary<string, object>
                             {
@@ -101,6 +102,7 @@ namespace SVMetalManager
                                 ["coreV080DetectedAndIntact"] = hasV080,
                                 ["coreV081DetectedAndIntact"] = hasV081,
                                 ["coreV082DetectedAndIntact"] = hasV082,
+                                ["coreV0841DetectedAndIntact"] = hasV0841,
                                 ["guestHubListening"] = controller.GuestHub.IsRunning,
                                 ["guestHubPort"] = controller.GuestHub.ListeningPort,
                                 ["proxyAutoDetectNote"] = controller.GuestHub.ProxyDetectNote,

@@ -7,14 +7,19 @@ param(
   [string]$DiskPath = '',
   [ValidateSet('on','off','')][string]$Clipboard = '',
   [ValidateSet('on','off','')][string]$Network = '',
+  [ValidateSet('on','off','')][string]$GlobalProxy = '',
+  [string]$GlobalProxyAddr = '',
   [ValidateSet('virtio-net-pci','vmxnet3','e1000-82545em','')][string]$NicModel = '',
   [ValidateSet('on','off','')][string]$ToolsIso = '',
   [ValidateSet('on','off','')][string]$Audio = '',
   [ValidateSet('dsound','wav','none','')][string]$AudioBackend = '',
   [ValidateSet('virtio-sound','usb-audio','hda','hybrid','')][string]$AudioDevice = '',
-  [ValidateSet('low-latency','balanced','stable','')][string]$AudioProfile = '',
-  [ValidateSet(0,44100,48000)][int]$AudioRate = 0,
+  [ValidateSet('low-latency','balanced','stable','studio','')][string]$AudioProfile = '',
+  [ValidateSet('auto','f32','s16','')][string]$AudioFormat = '',
+  [ValidateSet('','auto','44100','48000')][string]$AudioRate = '',
+  [ValidateSet('on','off','')][string]$AudioAutoRate = '',
   [ValidateSet(0,64,128,256,512)][int]$AudioBuffer = 0,
+  [ValidateSet('normal','above_normal','')][string]$QemuPriority = '',
   [ValidateSet('on','off','')][string]$AudioInput = '',
   [ValidateSet('on','off','')][string]$AudioDiagTrace = '',
   [ValidateSet('on','off','')][string]$Midi = '',
@@ -74,17 +79,22 @@ $defaultCfg = [ordered]@{
   disk_path                 = ''
   clipboard                 = $true
   network                   = $true
+  global_proxy              = $false
+  global_proxy_addr         = ''
   nic_model                 = 'virtio-net-pci'
   mac                       = '52:54:00:aa:bb:cc'
   tools_iso                 = $true
   audio                     = $true
   audio_backend             = 'dsound'
   audio_device              = 'virtio-sound'
-  audio_profile             = 'balanced'
+  audio_profile             = 'studio'
+  audio_format              = 'auto'
   audio_sample_rate         = 48000
-  audio_buffer_samples      = 256
+  audio_auto_sample_rate    = $true
+  audio_buffer_samples      = 512
   audio_input               = $false
   audio_diag_trace          = $true
+  qemu_priority             = 'above_normal'
   midi                      = $false
   midi_port                 = 5004
   file_share                = $false
@@ -111,6 +121,8 @@ $safe720pCfg = [ordered]@{
   disk_path                 = ''
   clipboard                 = $false
   network                   = $false
+  global_proxy              = $false
+  global_proxy_addr         = ''
   nic_model                 = 'virtio-net-pci'
   mac                       = '52:54:00:aa:bb:cc'
   tools_iso                 = $false
@@ -118,10 +130,13 @@ $safe720pCfg = [ordered]@{
   audio_backend             = 'dsound'
   audio_device              = 'virtio-sound'
   audio_profile             = 'balanced'
+  audio_format              = 's16'
   audio_sample_rate         = 48000
+  audio_auto_sample_rate    = $false
   audio_buffer_samples      = 256
   audio_input               = $false
   audio_diag_trace          = $true
+  qemu_priority             = 'normal'
   midi                      = $false
   midi_port                 = 5004
   file_share                = $false
@@ -167,7 +182,7 @@ if ($Reset720p) {
   if ($DisplayPreset -ne '') {
     $cfg['display_preset'] = $DisplayPreset
     switch ($DisplayPreset) {
-      'safe-720p60'     { $cfg['guest_mode'] = '1280x720';  $cfg['guest_scale'] = 1; $cfg['refresh_hz'] = 60;  $cfg['window_mode'] = 'windowed' }
+      'safe-720p60'     { $cfg['guest_mode'] = '1280x720';  $cfg['guest_scale'] = 1; $cfg['refresh_hz'] = 60;  $cfg['window_mode'] = 'windowed'; $cfg['global_proxy'] = $false }
       'std-1080p60'     { $cfg['guest_mode'] = '1920x1080'; $cfg['guest_scale'] = 1; $cfg['refresh_hz'] = 60;  $cfg['window_mode'] = 'windowed';   $cfg['audio'] = $true; $cfg['network'] = $true; $cfg['clipboard'] = $true; $cfg['drag_drop'] = $true; $cfg['tools_iso'] = $true; $cfg['guest_agent'] = $true }
       'hd-1440p60'      { $cfg['guest_mode'] = '2560x1440'; $cfg['guest_scale'] = 1; $cfg['refresh_hz'] = 60;  $cfg['window_mode'] = 'windowed';   $cfg['audio'] = $true; $cfg['network'] = $true; $cfg['clipboard'] = $true; $cfg['drag_drop'] = $true; $cfg['tools_iso'] = $true; $cfg['guest_agent'] = $true }
       'hr-1440p120'     { $cfg['guest_mode'] = '2560x1440'; $cfg['guest_scale'] = 1; $cfg['refresh_hz'] = 120; $cfg['window_mode'] = 'windowed';   $cfg['audio'] = $true; $cfg['network'] = $true; $cfg['clipboard'] = $true; $cfg['drag_drop'] = $true; $cfg['tools_iso'] = $true; $cfg['guest_agent'] = $true }
@@ -202,6 +217,18 @@ if ($Reset720p) {
   }
   if ($Clipboard      -ne '') { $cfg['clipboard']        = ($Clipboard -eq 'on') }
   if ($Network        -ne '') { $cfg['network']          = ($Network   -eq 'on') }
+  if ($GlobalProxy    -ne '') { $cfg['global_proxy']     = ($GlobalProxy -eq 'on') }
+  if ($GlobalProxyAddr -ne '') {
+    $ga = $GlobalProxyAddr.Trim()
+    if ($ga -eq 'auto' -or $ga -eq 'clear') {
+      $cfg['global_proxy_addr'] = ''
+    } else {
+      if ($ga -notmatch '^(127\.0\.0\.1|localhost):\d{2,5}$') {
+        throw "Invalid GlobalProxyAddr '$ga' (expected loopback host:port, e.g. 127.0.0.1:10808, or 'auto')"
+      }
+      $cfg['global_proxy_addr'] = $ga
+    }
+  }
   if ($NicModel       -ne '') { $cfg['nic_model']        = $NicModel }
   if ($ToolsIso       -ne '') { $cfg['tools_iso']        = ($ToolsIso  -eq 'on') }
   if ($Audio          -ne '') { $cfg['audio']            = ($Audio     -eq 'on') }
@@ -214,11 +241,23 @@ if ($Reset720p) {
         'low-latency' { 128 }
         'balanced'    { 256 }
         'stable'      { 512 }
+        'studio'      { 512 }
       }
     }
   }
-  if ($AudioRate -gt 0)       { $cfg['audio_sample_rate']    = $AudioRate }
+  if ($AudioFormat -ne '') {
+    $cfg['audio_format'] = $AudioFormat
+  }
+  if ($AudioRate -ne '') {
+    if ($AudioRate -eq 'auto') {
+      $cfg['audio_auto_sample_rate'] = $true
+    } else {
+      $cfg['audio_sample_rate'] = [int]$AudioRate
+    }
+  }
+  if ($AudioAutoRate -ne '')  { $cfg['audio_auto_sample_rate'] = ($AudioAutoRate -eq 'on') }
   if ($AudioBuffer -gt 0)     { $cfg['audio_buffer_samples'] = $AudioBuffer }
+  if ($QemuPriority -ne '')   { $cfg['qemu_priority']        = $QemuPriority }
   if ($AudioInput -ne '')     { $cfg['audio_input']          = ($AudioInput -eq 'on') }
   if ($AudioDiagTrace -ne '') { $cfg['audio_diag_trace']     = ($AudioDiagTrace -eq 'on') }
   if ($Midi -ne '')           { $cfg['midi']                 = ($Midi -eq 'on') }

@@ -229,11 +229,23 @@ namespace SVMetalManager.Services
         public Dictionary<string, object> BuildDesiredConfig()
         {
             int effectivePort = (_cfg.ProxyAutoDetect && ProxyReachable) ? DetectedProxyPort : _cfg.ProxyPort;
+            // When Core v0.8.3+ Global Transparent Proxy is enabled, do NOT push macOS manual HTTP System Proxy!
+            bool transparentProxyActive = false;
+            try
+            {
+                var ad = _adapterGetter?.Invoke();
+                if (ad != null && ad.Runtime.Manifest.Capabilities.GlobalProxy)
+                {
+                    var prof = ad.ReadProfile();
+                    transparentProxyActive = prof.Network && prof.GlobalProxy;
+                }
+            }
+            catch { }
             return new Dictionary<string, object>
             {
                 ["clipboard"]     = _cfg.GuestWantClipboard,
                 ["drag_drop"]     = _cfg.GuestWantDragDrop,
-                ["proxy_enabled"] = _cfg.GuestWantProxy && ProxyReachable,
+                ["proxy_enabled"] = !transparentProxyActive && _cfg.GuestWantProxy && ProxyReachable,
                 ["proxy_host"]    = "10.0.2.2",
                 ["proxy_port"]    = effectivePort,
                 ["file_share"]    = _cfg.GuestWantFileShare,

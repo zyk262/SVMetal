@@ -1,5 +1,5 @@
-﻿# SVMetal Core v0.8.2 + Manager v0.2.4 — Reproducible Read-Only macOS Companion Tools ISO Builder
-# Builds svmetal-tools-v082.iso (+ SHA-256) from core/tools-iso/payload/ and manager/guest-agent/ on any Windows 10/11 host.
+﻿# SVMetal Core v0.8.4.1 + Manager v0.2.6 — Reproducible Read-Only macOS Companion Tools ISO Builder
+# Builds svmetal-tools-v0841.iso (+ SHA-256) from core/tools-iso/payload/ and manager/guest-agent/ on any Windows 10/11 host.
 param(
   [string]$OutIso = ''
 )
@@ -10,7 +10,7 @@ $repoRoot = Split-Path $coreRoot -Parent
 $mgrAgent = Join-Path $repoRoot 'manager\guest-agent'
 $payload  = Join-Path $PSScriptRoot 'payload'
 $isoRoot  = Join-Path $PSScriptRoot '.iso-stage'
-if (-not $OutIso) { $OutIso = Join-Path $PSScriptRoot 'svmetal-tools-v082.iso' }
+if (-not $OutIso) { $OutIso = Join-Path $PSScriptRoot 'svmetal-tools-v0841.iso' }
 
 if (Test-Path $isoRoot) { Remove-Item -LiteralPath $isoRoot -Recurse -Force }
 Copy-Item $payload $isoRoot -Recurse -Force

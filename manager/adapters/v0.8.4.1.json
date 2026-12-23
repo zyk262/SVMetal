@@ -1,0 +1,42 @@
+{
+  "id": "v0.8.4.1",
+  "displayName": "SVMetal Core v0.8.4.1 (Studio Audio f32/MMCSS + Global Transparent Proxy + 120Hz Display)",
+  "version": "0.8.4.1",
+  "releaseDate": "2026-12-23",
+  "relativeRoot": "core",
+  "tiOutputRel": "scripts",
+  "tiWorkRel": "work",
+  "toolsIsoRel": "tools-iso\\svmetal-tools-v0841.iso",
+  "sharedDirRel": "shared",
+  "transferScriptRel": "services\\transfer\\svtransfer_host.py",
+  "isReadOnlyBaseline": false,
+  "allowLaunch": true,
+  "allowEditConfig": true,
+  "acceptanceStatus": "R&D v0.8.4.1 verified on real macOS Tahoe (RTX 5060 Ti): audio pops & amplitude reduced significantly (0 gap=1 over 19.6 min, f32 native), though occasional subtle pops remain; global transparent proxy (TCP/UDP/DNS fail-closed), clipboard, drag-and-drop, and 1600p/120Hz verified; Logic Pro & multi-GPU pending",
+  "macosVersion": "macOS (user-supplied, licensed installation)",
+  "features": [
+    "Audio Stability (v0.8.4 + v0.8.4.1): 400ms Studio DirectSound ring, 120ms reserve, 32-bit Float (f32) with s16 fallback, MMCSS Pro Audio boost, 4ms recovery fade-in, smooth trim, host sample-rate auto-match, AboveNormal QEMU priority",
+    "Global Transparent Proxy (v0.8.3): user-space gVisor netstack gateway (svnet_tproxy.exe) routing all guest external TCP/UDP/DNS over local SOCKS5 (fail-closed on proxy disconnect, 10.0.2.2 host services preserved)",
+    "Guest Agent v0.2.3: eliminates macOS XNU _phys_attribute_test kernel panic by replacing /usr/bin/top with /bin/ps",
+    "GPU Safety Monitor: non-blocking popup alert for high power draw (5-min cooldown), retaining hard STOP.txt for thermal >= 72C, PCIe replay, WATCHDOG, and NVML/WHEA faults",
+    "Long-run stability (v0.8.2): Modern Standby power guard, incremental EventRecordID polling, 15s monotonic heartbeat, graceful ACPI fallback for non-hardware monitor faults",
+    "Decoupled 720p/1080p/1440p/1600p @ 60/120Hz display modes, zero-copy daily disk pool, zero-CLT clipboard, host-to-guest drag-and-drop"
+  ],
+  "capabilities": {
+    "windowScaling": true,
+    "highResolution": true,
+    "highRefresh120": true,
+    "decoupledDisk": true,
+    "guestAgent": true,
+    "clipboard": true,
+    "network": true,
+    "globalProxy": true,
+    "toolsIso": true,
+    "audioSwitch": true,
+    "midi": true,
+    "fileShare": true,
+    "dragDrop": true,
+    "usbPassthrough": true,
+    "dynamicCpuMem": false
+  }
+}

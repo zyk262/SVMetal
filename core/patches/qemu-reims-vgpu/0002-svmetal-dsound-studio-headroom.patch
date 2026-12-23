@@ -1,0 +1,164 @@
+diff --git a/audio/dsound-ring.h b/audio/dsound-ring.h
+index 19ffa2b..b0e26f2 100644
+--- a/audio/dsound-ring.h
++++ b/audio/dsound-ring.h
+@@ -20,6 +20,8 @@
+  * voice is written as each period comes.
+  */
+ #define DSOUND_RESERVE_US 60000
++#define DSOUND_STUDIO_BUFFER_US 300000
++#define DSOUND_STUDIO_RESERVE_US 120000
+ 
+ /*
+  * The reserve in bytes of a voice of @freq frames a second and @bpf bytes a
+@@ -32,8 +34,11 @@
+ static inline size_t dsound_reserve(int freq, size_t bpf, size_t size_emul,
+                                     size_t lead)
+ {
+-    size_t reserve = (size_t)muldiv64(freq, DSOUND_RESERVE_US,
+-                                      1000000) * bpf;
++    int64_t buffer_us = muldiv64(size_emul / bpf, 1000000, freq);
++    int64_t reserve_us = buffer_us >= DSOUND_STUDIO_BUFFER_US
++                         ? DSOUND_STUDIO_RESERVE_US
++                         : DSOUND_RESERVE_US;
++    size_t reserve = (size_t)muldiv64(freq, reserve_us, 1000000) * bpf;
+ 
+     return MIN(reserve, size_emul - lead - 1) / bpf * bpf;
+ }
+diff --git a/audio/dsound_template.h b/audio/dsound_template.h
+index 8d9551b..c0c16af 100644
+--- a/audio/dsound_template.h
++++ b/audio/dsound_template.h
+@@ -205,7 +205,7 @@ static HRESULT glue(dsound_open_buffer_, TYPE)(DSOUNDVOICE *ds, bool initial)
+ #ifndef DSBTYPE_IN
+     ds->buffer_ns = muldiv64(bc.dwBufferBytes / hw->info.bytes_per_frame,
+                             NANOSECONDS_PER_SECOND, hw->info.freq);
+-    audio_trim_init(&ds->trim, hw->info.freq);
++    audio_trim_init_buffered(&ds->trim, hw->info.freq, ds->buffer_ns / 1000);
+ #endif
+     trace_dsound_buffer_bytes(bc.dwBufferBytes, bd.dwBufferBytes);
+     return DS_OK;
+diff --git a/audio/trim.h b/audio/trim.h
+index 5a69ae8..5f6b9c8 100644
+--- a/audio/trim.h
++++ b/audio/trim.h
+@@ -56,6 +56,9 @@
+ #define AUDIO_TRIM_KEEP_US 15000
+ #define AUDIO_TRIM_KEEP_STEP_US 10000
+ #define AUDIO_TRIM_KEEP_MAX_US 45000
++#define AUDIO_TRIM_STUDIO_BUFFER_US 300000
++#define AUDIO_TRIM_STUDIO_KEEP_US 100000
++#define AUDIO_TRIM_STUDIO_KEEP_MAX_US 150000
+ #define AUDIO_TRIM_MAX_PPM 1000
+ 
+ typedef struct AudioTrimBucket {
+@@ -81,6 +84,8 @@ typedef struct AudioTrim {
+     int64_t played_hz_ns;
+     /* The margin kept, in us; the drift, in mHz; the offset, in Hz. */
+     int64_t keep_us;
++    int64_t keep_max_us;
++    int64_t sat_margin_us;
+     int64_t drift_mhz;
+     int offset_hz;
+ } AudioTrim;
+@@ -105,6 +110,23 @@ static inline void audio_trim_init(AudioTrim *t, int freq)
+     memset(t, 0, sizeof(*t));
+     t->freq = freq;
+     t->keep_us = AUDIO_TRIM_KEEP_US;
++    t->keep_max_us = AUDIO_TRIM_KEEP_MAX_US;
++}
++
++/*
++ * A voice of @freq Hz backed by a ring buffer of @buffer_us microseconds.
++ * For large studio/mixing buffers (>= 300 ms), keep a larger margin floor
++ * (100..150 ms) and skip saturated idle-ring buckets from drift estimation.
++ */
++static inline void audio_trim_init_buffered(AudioTrim *t, int freq,
++                                            int64_t buffer_us)
++{
++    audio_trim_init(t, freq);
++    if (buffer_us >= AUDIO_TRIM_STUDIO_BUFFER_US) {
++        t->keep_us = AUDIO_TRIM_STUDIO_KEEP_US;
++        t->keep_max_us = AUDIO_TRIM_STUDIO_KEEP_MAX_US;
++    }
++    t->sat_margin_us = buffer_us > 60000 ? buffer_us - 45000 : 0;
+ }
+ 
+ /*
+@@ -123,8 +145,9 @@ static inline void audio_trim_restart(AudioTrim *t)
+ /* The audio ran out before the write cursor: keep more, and start again. */
+ static inline void audio_trim_gap(AudioTrim *t)
+ {
+-    t->keep_us = MIN(t->keep_us + AUDIO_TRIM_KEEP_STEP_US,
+-                     AUDIO_TRIM_KEEP_MAX_US);
++    int64_t max_keep = t->keep_max_us ? t->keep_max_us : AUDIO_TRIM_KEEP_MAX_US;
++
++    t->keep_us = MIN(t->keep_us + AUDIO_TRIM_KEEP_STEP_US, max_keep);
+     audio_trim_restart(t);
+ }
+ 
+@@ -190,6 +213,11 @@ static inline bool audio_trim_read(AudioTrim *t, int64_t now_ns,
+     if (now_ns - t->start_ns < AUDIO_TRIM_BUCKET_NS) {
+         return false;
+     }
++    if (t->sat_margin_us > 0 && t->least_us >= t->sat_margin_us) {
++        t->start_ns = now_ns;
++        t->least_us = margin_us;
++        return false;
++    }
+ 
+     b = &t->bucket[t->head];
+     b->end_ns = now_ns;
+diff --git a/tests/unit/test-dsound-ring.c b/tests/unit/test-dsound-ring.c
+index 126d29d..c1b3355 100644
+--- a/tests/unit/test-dsound-ring.c
++++ b/tests/unit/test-dsound-ring.c
+@@ -244,6 +244,41 @@ static void test_trim_gap(void)
+     g_assert_cmpint(t.drift_mhz, ==, 7400);
+ }
+ 
++static void test_studio_headroom_and_sat_filter(void)
++{
++    const int freq = 48000;
++    const size_t bpf = 4;
++    const size_t std_buf = 35664; /* 185.75 ms */
++    const size_t studio_buf = 76800; /* 400.0 ms */
++    const size_t lead = 5760; /* 30.0 ms */
++    AudioTrim t;
++    int64_t now = 0;
++
++    g_assert_cmpuint(dsound_reserve(freq, bpf, std_buf, lead), ==, 11520);
++    g_assert_cmpuint(dsound_reserve(freq, bpf, studio_buf, lead), ==, 23040);
++
++    audio_trim_init_buffered(&t, freq, 185750);
++    g_assert_cmpint(t.keep_us, ==, AUDIO_TRIM_KEEP_US);
++    g_assert_cmpint(t.keep_max_us, ==, AUDIO_TRIM_KEEP_MAX_US);
++
++    audio_trim_init_buffered(&t, freq, 400000);
++    g_assert_cmpint(t.keep_us, ==, AUDIO_TRIM_STUDIO_KEEP_US);
++    g_assert_cmpint(t.keep_max_us, ==, AUDIO_TRIM_STUDIO_KEEP_MAX_US);
++
++    audio_trim_read(&t, now, 360000);
++    for (int i = 1; i <= 20; i++) {
++        now += AUDIO_TRIM_BUCKET_NS;
++        audio_trim_read(&t, now, 360000);
++    }
++    g_assert_cmpuint(t.buckets, ==, 0);
++    g_assert_cmpint(t.drift_mhz, ==, 0);
++
++    for (int i = 0; i < 10; i++) {
++        audio_trim_gap(&t);
++    }
++    g_assert_cmpint(t.keep_us, ==, AUDIO_TRIM_STUDIO_KEEP_MAX_US);
++}
++
+ int main(int argc, char **argv)
+ {
+     g_test_init(&argc, &argv, NULL);
+@@ -258,5 +293,6 @@ int main(int argc, char **argv)
+     g_test_add_func("/dsound-ring/trim_slope", test_trim_slope);
+     g_test_add_func("/dsound-ring/trim_clamp", test_trim_clamp);
+     g_test_add_func("/dsound-ring/trim_gap", test_trim_gap);
++    g_test_add_func("/dsound-ring/studio_headroom", test_studio_headroom_and_sat_filter);
+     return g_test_run();
+ }

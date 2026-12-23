@@ -234,6 +234,7 @@ namespace SVMetalManager.UI
             _transferTimer.Tick += async (_, __) =>
             {
                 if (_activeKey == "transfer") await _transferPage.RefreshTasksAsync();
+                else if (_activeKey == "network") _networkPage.RefreshGlobalProxyStatus();
             };
 
             Closing += (s, e) =>
